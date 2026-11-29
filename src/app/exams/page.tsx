@@ -192,7 +192,6 @@ export default function ExamsPage() {
   const linkedClasses = useMemo(() => {
     if (!selectedExam) return [];
     const linkedIds = new Set<string>();
-    if (selectedExam.class_id) linkedIds.add(selectedExam.class_id);
     classSessions
       .filter((sess) => sess.exam_id === selectedExam.id && sess.class_id)
       .forEach((sess) => linkedIds.add(sess.class_id));
