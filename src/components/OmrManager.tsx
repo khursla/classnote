@@ -132,9 +132,9 @@ export default function OmrManager({
           for (let c = 1; c <= 5; c++) {
             const { xMm, yMm: cy } = getBubbleCenterMm(q, c);
             bubblesHtml += `
-              <div style="position:absolute; left:${xMm - 3.4}mm; top:${cy - 3.4}mm; width:6.8mm; height:6.8mm;
-                          border:1.3px solid #222; border-radius:50%; box-sizing:border-box;
-                          text-align:center; line-height:6.3mm; font-size:8pt; color:#9ca3af; font-weight:600;">
+              <div style="position:absolute; left:${xMm - 2.6}mm; top:${cy - 2.6}mm; width:5.2mm; height:5.2mm;
+                          border:1.2px solid #222; border-radius:50%; box-sizing:border-box;
+                          text-align:center; line-height:4.5mm; font-size:7pt; color:#9ca3af; font-weight:600;">
                 ${c}
               </div>
             `;
@@ -385,7 +385,7 @@ export default function OmrManager({
     const br = corners.br || { x: (195 / 210) * w, y: (282 / 297) * h };
 
     const topSpanPx = Math.hypot(tr.x - tl.x, tr.y - tl.y);
-    const sampleRadiusPx = Math.max(4, Math.round((2.45 / 180) * topSpanPx));
+    const sampleRadiusPx = Math.max(4, Math.round((1.85 / 180) * topSpanPx));
 
     // 디버그 확인용 미리보기 캔버스 생성
     const prevCanvas = document.createElement('canvas');
