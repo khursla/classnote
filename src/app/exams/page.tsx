@@ -1,5 +1,6 @@
 'use client';
 
+import OmrManager from '@/components/OmrManager';
 import { useEffect, useState, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -685,6 +686,22 @@ const questionTotalScore = totalScore;
               연결된 클래스가 없습니다 (클래스 관리 → 수업 회차에서 시험지를 연동해 주세요)
             </span>
           )}
+          <div className="ml-auto">
+            <OmrManager
+              exam={selectedExam}
+              classNameLabel={
+                linkedClasses.find((c) => c.id === selectedClassId)?.name || ''
+              }
+              students={filteredStudents}
+              onSaved={async () => {
+                const { data } = await supabase
+                  .from('exam_results')
+                  .select('*')
+                  .eq('exam_id', selectedExam.id);
+                if (data) setResults(data);
+              }}
+            />
+          </div>
         </div>
       )}
 
