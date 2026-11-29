@@ -564,42 +564,44 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
                       <ChevronDown size={18} className="text-gray-400" />
                     )}
                   </div>
-                </div>
+</div>
 
                 {/* 펼쳐진 상세 영역 */}
                 {isOpen && (
-                  <div className="border-t border-gray-800 bg-[#0f1117]/70 p-5 space-y-5">
+                  <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5 space-y-4 sm:space-y-5">
                     {/* 탭 버튼 */}
-                    <div className="flex gap-2 border-b border-gray-800 pb-3">
+                    <div className="grid grid-cols-3 sm:flex gap-1.5 sm:gap-2 border-b border-gray-800 pb-3">
                       <button
                         onClick={() => setActiveTab('students')}
-                        className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition ${activeTab === 'students'
+                        className={`flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap transition ${
+                          activeTab === 'students'
                             ? 'bg-blue-600 text-white'
                             : 'bg-[#161922] text-gray-400 hover:text-white'
-                          }`}
+                        }`}
                       >
-                        <Users size={14} /> 수강생 ({enrolledStudents.length})
+                        <Users size={13} className="shrink-0" /> 수강생 ({enrolledStudents.length})
                       </button>
                       <button
                         onClick={() => setActiveTab('sessions')}
-                        className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition ${activeTab === 'sessions'
+                        className={`flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap transition ${
+                          activeTab === 'sessions'
                             ? 'bg-blue-600 text-white'
                             : 'bg-[#161922] text-gray-400 hover:text-white'
-                          }`}
+                        }`}
                       >
-                        <Calendar size={14} /> 수업 회차 ({sessions.length})
+                        <Calendar size={13} className="shrink-0" /> 수업 회차 ({sessions.length})
                       </button>
                       <button
                         onClick={() => setActiveTab('exams')}
-                        className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition ${activeTab === 'exams'
+                        className={`flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap transition ${
+                          activeTab === 'exams'
                             ? 'bg-blue-600 text-white'
                             : 'bg-[#161922] text-gray-400 hover:text-white'
-                          }`}
+                        }`}
                       >
-                        <FileText size={14} /> 시험 정보 ({classExams.length})
+                        <FileText size={13} className="shrink-0" /> 시험 정보 ({classExams.length})
                       </button>
                     </div>
-
                     {detailLoading ? (
                       <div className="text-xs text-gray-400 py-6 text-center">불러오는 중...</div>
                     ) : (
@@ -733,13 +735,12 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
                             </div>
                           </div>
                         )}
-
-                        {/* 탭 2: 수업 회차 정보 */}
+{/* 탭 2: 수업 회차 정보 */}
                         {activeTab === 'sessions' && (
                           <div className="space-y-4">
                             <form
                               onSubmit={(e) => handleAddSession(e, cls.id)}
-                              className="grid grid-cols-1 sm:grid-cols-12 gap-2"
+                              className="grid grid-cols-2 sm:grid-cols-12 gap-2"
                             >
                               <input
                                 type="number"
@@ -747,43 +748,43 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
                                 value={sessionNo}
                                 onChange={(e) => setSessionNo(Number(e.target.value))}
                                 placeholder="회차"
-                                className="sm:col-span-2 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white"
+                                className="col-span-1 sm:col-span-2 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white"
                               />
                               <input
                                 type="date"
                                 value={sessionDate}
                                 onChange={(e) => setSessionDate(e.target.value)}
-                                className="sm:col-span-3 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white"
+                                className="col-span-1 sm:col-span-3 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white"
                               />
                               <input
                                 type="text"
                                 value={sessionTopic}
                                 onChange={(e) => setSessionTopic(e.target.value)}
                                 placeholder="수업 진도 / 주제 (예: 산화환원 반응)"
-                                className="sm:col-span-4 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white"
+                                className="col-span-2 sm:col-span-4 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white"
                               />
                               <input
                                 type="text"
                                 value={sessionMemo}
                                 onChange={(e) => setSessionMemo(e.target.value)}
                                 placeholder="과제 / 메모 (선택)"
-                                className="sm:col-span-2 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white"
+                                className="col-span-2 sm:col-span-2 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white"
                               />
                               <select
-        value={selectedSessionExamId}
-        onChange={(e) => setSelectedSessionExamId(e.target.value)}
-        className="sm:col-span-2 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-gray-200"
-      >
-        <option value="">연동 시험지 없음 (선택)</option>
-        {classExams.map((ex) => (
-          <option key={ex.id} value={ex.id}>
-            {ex.title}
-          </option>
-        ))}
-      </select>
+                                value={selectedSessionExamId}
+                                onChange={(e) => setSelectedSessionExamId(e.target.value)}
+                                className="col-span-2 sm:col-span-2 bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-gray-200"
+                              >
+                                <option value="">연동 시험지 없음 (선택)</option>
+                                {classExams.map((ex) => (
+                                  <option key={ex.id} value={ex.id}>
+                                    {ex.title}
+                                  </option>
+                                ))}
+                              </select>
                               <button
                                 type="submit"
-                                className="sm:col-span-1 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded-lg py-2 transition"
+                                className="col-span-2 sm:col-span-1 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded-lg py-2.5 sm:py-2 transition"
                               >
                                 추가
                               </button>
@@ -794,128 +795,138 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
                                 등록된 수업 회차가 없습니다.
                               </div>
                             ) : (
-                              <div className="space-y-2">
-                               {sessions.map((s) =>
-                      editingSessionId === s.id ? (
-                        <div
-                          key={s.id}
-                          className="bg-[#161922] border border-blue-500/50 rounded-lg p-3 space-y-2"
-                        >
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                            <input
-                              type="number"
-                              value={editSessionNo}
-                              onChange={(e) => setEditSessionNo(e.target.value)}
-                              placeholder="회차"
-                              className="sm:col-span-2 bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white"
-                            />
-                            <input
-                              type="date"
-                              value={editSessionDate}
-                              onChange={(e) => setEditSessionDate(e.target.value)}
-                              className="sm:col-span-3 bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white"
-                            />
-                            <input
-                              type="text"
-                              value={editSessionTopic}
-                              onChange={(e) => setEditSessionTopic(e.target.value)}
-                              placeholder="이번 주 진도사항 (성적표 표시)"
-                              className="sm:col-span-4 bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white"
-                            />
-                            <input
-                              type="text"
-                              value={editSessionMemo}
-                              onChange={(e) => setEditSessionMemo(e.target.value)}
-                              placeholder="공지사항 (성적표 표시)"
-                              className="sm:col-span-3 bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white"
-                            />
-                          </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <select
-                              value={editSessionExamId}
-                              onChange={(e) => setEditSessionExamId(e.target.value)}
-                              className="bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-gray-200"
-                            >
-                              <option value="">연결 시험 없음</option>
-                              {classExams.map((ex) => (
-                                <option key={ex.id} value={ex.id}>
-                                  {ex.title}
-                                </option>
-                              ))}
-                            </select>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setEditingSessionId(null)}
-                                className="px-2.5 py-1 rounded bg-gray-800 hover:bg-gray-700 text-xs text-gray-300"
-                              >
-                                취소
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateSession(cls.id, s.id)}
-                                className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
-                              >
-                                저장
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <div
-                          key={s.id}
-                          className="bg-[#161922] border border-gray-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2"
-                        >
-                          <div className="flex flex-wrap items-center gap-3">
-                            <span className="text-xs font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded">
-                              {s.session_no}회차
-                            </span>
-                            <span className="text-xs text-gray-400">{s.session_date}</span>
-                            <span className="text-sm font-medium text-white">{s.topic}</span>
-                            {s.memo && (
-                              <span className="text-xs text-amber-300/90 bg-amber-500/10 px-2 py-0.5 rounded">
-                                공지: {s.memo}
-                              </span>
-                            )}
-                            {(() => {
-                              const linkedExam = classExams.find((ex) => ex.id === s.exam_id);
-                              return linkedExam ? (
-                                <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-                                  시험: {linkedExam.title}
-                                </span>
-                              ) : null;
-                            })()}
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {s.exam_id && (
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadSmsExcel(cls, s)}
-                      className="text-xs bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30 border border-emerald-500/30 px-2.5 py-1 rounded-md flex items-center gap-1 mr-1 transition"
-                      title="채점 완료된 수강생의 문자 발송용 엑셀 다운로드"
-                    >
-                      <Download size={12} />
-                      문자용 엑셀
-                    </button>
-                  )}
-                            <button
-                              type="button"
-                              onClick={() => startEditSession(s)}
-                              className="text-xs text-gray-400 hover:text-blue-400 px-2 py-1 rounded hover:bg-gray-800 transition"
-                            >
-                              수정
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSession(cls.id, s.id)}
-                              className="text-gray-500 hover:text-rose-400 p-1"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    )}
+                              <div className="space-y-2.5 sm:space-y-2">
+                                {sessions.map((s) =>
+                                  editingSessionId === s.id ? (
+                                    <div
+                                      key={s.id}
+                                      className="bg-[#161922] border border-blue-500/50 rounded-lg p-3 space-y-2"
+                                    >
+                                      <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
+                                        <input
+                                          type="number"
+                                          value={editSessionNo}
+                                          onChange={(e) => setEditSessionNo(e.target.value)}
+                                          placeholder="회차"
+                                          className="col-span-1 sm:col-span-2 bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white"
+                                        />
+                                        <input
+                                          type="date"
+                                          value={editSessionDate}
+                                          onChange={(e) => setEditSessionDate(e.target.value)}
+                                          className="col-span-1 sm:col-span-3 bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={editSessionTopic}
+                                          onChange={(e) => setEditSessionTopic(e.target.value)}
+                                          placeholder="이번 주 진도사항 (성적표 표시)"
+                                          className="col-span-2 sm:col-span-4 bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={editSessionMemo}
+                                          onChange={(e) => setEditSessionMemo(e.target.value)}
+                                          placeholder="공지사항 (성적표 표시)"
+                                          className="col-span-2 sm:col-span-3 bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white"
+                                        />
+                                      </div>
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <select
+                                          value={editSessionExamId}
+                                          onChange={(e) => setEditSessionExamId(e.target.value)}
+                                          className="w-full sm:w-auto bg-[#0f1117] border border-gray-700 rounded px-2.5 py-1.5 text-xs text-gray-200"
+                                        >
+                                          <option value="">연결 시험 없음</option>
+                                          {classExams.map((ex) => (
+                                            <option key={ex.id} value={ex.id}>
+                                              {ex.title}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <div className="flex items-center gap-1.5 ml-auto">
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingSessionId(null)}
+                                            className="px-2.5 py-1 rounded bg-gray-800 hover:bg-gray-700 text-xs text-gray-300"
+                                          >
+                                            취소
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleUpdateSession(cls.id, s.id)}
+                                            className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
+                                          >
+                                            저장
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div
+                                      key={s.id}
+                                      className="bg-[#161922] border border-gray-800 rounded-lg px-3.5 py-3 sm:py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-2"
+                                    >
+                                      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5 sm:gap-3 min-w-0">
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <span className="text-xs font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded whitespace-nowrap">
+                                            {s.session_no}회차
+                                          </span>
+                                          <span className="text-xs text-gray-400 whitespace-nowrap">
+                                            {s.session_date}
+                                          </span>
+                                        </div>
+                                        <span className="text-sm font-medium text-white break-keep">
+                                          {s.topic}
+                                        </span>
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {s.memo && (
+                                            <span className="text-xs text-amber-300/90 bg-amber-500/10 px-2 py-0.5 rounded">
+                                              공지: {s.memo}
+                                            </span>
+                                          )}
+                                          {(() => {
+                                            const linkedExam = classExams.find(
+                                              (ex) => ex.id === s.exam_id
+                                            );
+                                            return linkedExam ? (
+                                              <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                                                시험: {linkedExam.title}
+                                              </span>
+                                            ) : null;
+                                          })()}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center justify-end gap-1.5 sm:gap-1 shrink-0 border-t border-gray-800/80 pt-2 sm:border-t-0 sm:pt-0">
+                                        {s.exam_id && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDownloadSmsExcel(cls, s)}
+                                            className="text-xs bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30 border border-emerald-500/30 px-2.5 py-1 rounded-md flex items-center gap-1 mr-1 transition whitespace-nowrap"
+                                            title="채점 완료된 수강생의 문자 발송용 엑셀 다운로드"
+                                          >
+                                            <Download size={12} />
+                                            문자용 엑셀
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => startEditSession(s)}
+                                          className="text-xs text-gray-400 hover:text-blue-400 px-2 py-1 rounded hover:bg-gray-800 transition whitespace-nowrap"
+                                        >
+                                          수정
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteSession(cls.id, s.id)}
+                                          className="text-gray-500 hover:text-rose-400 p-1"
+                                        >
+                                          <Trash2 size={14} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )
+                                )}
                               </div>
                             )}
                           </div>
