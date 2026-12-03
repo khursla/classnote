@@ -86,6 +86,7 @@ export default function StudentsPage() {
     const { profile } = useAuth();
     const [students, setStudents] = useState<Student[]>([]);
     const [search, setSearch] = useState('');
+    const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [form, setForm] = useState({
         name: '',
         school: '',
@@ -259,8 +260,33 @@ export default function StudentsPage() {
         const { error } = await supabase.from('students').delete().eq('id', id);
         if (!error) {
             if (selectedStudent?.id === id) setSelectedStudent(null);
+            setSelectedIds((prev) => prev.filter((item) => item !== id));
             fetchStudents();
         }
+    };
+
+    // 선택한 학생 일괄 삭제
+    const handleBulkDelete = async () => {
+        if (selectedIds.length === 0) return;
+        if (
+            !confirm(
+                `선택한 ${selectedIds.length}명의 학생을 삭제할까요?\n(삭제된 학생 정보는 복구할 수 없습니다.)`
+            )
+        ) {
+            return;
+        }
+
+        const { error } = await supabase.from('students').delete().in('id', selectedIds);
+        if (error) {
+            alert('일괄 삭제 실패: ' + error.message);
+            return;
+        }
+
+        if (selectedStudent && selectedIds.includes(selectedStudent.id)) {
+            setSelectedStudent(null);
+        }
+        setSelectedIds([]);
+        fetchStudents();
     };
 
     // 엑셀 업로드
@@ -403,6 +429,27 @@ export default function StudentsPage() {
         );
     });
 
+    // 개별 / 전체 선택 토글
+    const allFilteredSelected =
+        filteredStudents.length > 0 &&
+        filteredStudents.every((s) => selectedIds.includes(s.id));
+
+    const handleToggleSelectAll = () => {
+        if (allFilteredSelected) {
+            const filteredIdSet = new Set(filteredStudents.map((s) => s.id));
+            setSelectedIds((prev) => prev.filter((id) => !filteredIdSet.has(id)));
+        } else {
+            const merged = new Set([...selectedIds, ...filteredStudents.map((s) => s.id)]);
+            setSelectedIds(Array.from(merged));
+        }
+    };
+
+    const handleToggleSelectOne = (id: string) => {
+        setSelectedIds((prev) =>
+            prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+        );
+    };
+
     // 엑셀 샘플 양식 다운로드 (수강생이 0명이어도 즉시 다운로드 가능)
     const handleExcelDownload = () => {
         const sampleData = [
@@ -489,6 +536,14 @@ export default function StudentsPage() {
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
                         연도별 자동 승급 적용
                     </span>
+                    <button
+                        type="button"
+                        onClick={handleToggleSelectAll}
+                        disabled={filteredStudents.length === 0}
+                        className="px-2.5 py-1 rounded-lg text-xs border bg-[#161922] border-gray-700 hover:border-gray-500 disabled:opacity-40 text-gray-200 transition"
+                    >
+                        {allFilteredSelected ? '전체 해제' : '전체 선택'}
+                    </button>
 
                     {profile?.role === 'admin' && (
                         <button
@@ -630,12 +685,47 @@ export default function StudentsPage() {
                 />
             </div>
 
+            {/* 선택된 학생 일괄 삭제 바 */}
+            {selectedIds.length > 0 && (
+                <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-rose-200 font-medium">
+                        <span className="font-bold text-white">{selectedIds.length}명</span>의 학생이 선택되었습니다.
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setSelectedIds([])}
+                            className="px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 transition"
+                        >
+                            선택 해제
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleBulkDelete}
+                            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition cursor-pointer"
+                        >
+                            <Trash2 size={13} /> 선택한 {selectedIds.length}명 일괄 삭제
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {/* 학생 테이블 */}
             <div className="bg-[#161922] border border-gray-800 rounded-xl overflow-hidden">
                 <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                         <thead>
                             <tr className="border-b border-gray-800 text-xs text-gray-400 bg-[#0f1117]/60">
+                                <th className="py-3.5 px-4 w-10">
+                                    <input
+                                        type="checkbox"
+                                        checked={allFilteredSelected}
+                                        onChange={handleToggleSelectAll}
+                                        disabled={filteredStudents.length === 0}
+                                        className="accent-blue-500 w-4 h-4 rounded cursor-pointer align-middle"
+                                        title="현재 목록 전체 선택"
+                                    />
+                                </th>
                                 <th className="py-3.5 px-4 font-medium">이름</th>
                                 <th className="py-3.5 px-4 font-medium">학교</th>
                                 <th className="py-3.5 px-4 font-medium">학년</th>
@@ -647,22 +737,33 @@ export default function StudentsPage() {
                         <tbody className="divide-y divide-gray-800/70 text-sm">
                             {filteredStudents.length === 0 ? (
                                 <tr>
-                                    <td colSpan={6} className="py-10 text-center text-gray-500 text-xs">
+                                    <td colSpan={7} className="py-10 text-center text-gray-500 text-xs">
                                         검색 결과가 없습니다.
                                     </td>
                                 </tr>
                             ) : (
                                 filteredStudents.map((st) => {
                                     const isEditing = editingId === st.id;
+                                    const isSelected = selectedIds.includes(st.id);
 
                                     return (
                                         <tr
                                             key={st.id}
                                             onClick={() => !isEditing && handleSelectStudent(st)}
                                             className={`border-b border-gray-800/60 transition ${
-                                                isEditing ? 'bg-blue-500/10' : 'hover:bg-blue-500/10 cursor-pointer'
+                                                isEditing || isSelected
+                                                    ? 'bg-blue-500/10'
+                                                    : 'hover:bg-blue-500/10 cursor-pointer'
                                             }`}
                                         >
+                                            <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={isSelected}
+                                                    onChange={() => handleToggleSelectOne(st.id)}
+                                                    className="accent-blue-500 w-4 h-4 rounded cursor-pointer align-middle"
+                                                />
+                                            </td>
                                             {isEditing ? (
                                                 <>
                                                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
