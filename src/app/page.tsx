@@ -62,7 +62,7 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [showAllTeachers, setShowAllTeachers] = useState(false);
   const [name, setName] = useState('');
-  const [subject, setSubject] = useState('고1통합과학');
+  const [subject, setSubject] = useState('');
   const [grade, setGrade] = useState('고1');
   const [selectedStudent, setSelectedStudent] = useState<StudentItem | null>(null);
   const [showAddStudents, setShowAddStudents] = useState(false);
@@ -483,19 +483,17 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
             className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
           />
         </div>
-        <div className="w-full md:w-40">
-          <label className="block text-xs text-gray-400 mb-1.5">과목</label>
-          <select
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
-          >
-            <option value="고1통합과학">고1통합과학</option>
-            <option value="고2지구과학">고2지구과학</option>
-            <option value="지구시스템과학">지구시스템과학</option>
-            <option value="중등과학">중등과학</option>
-          </select>
-        </div>
+        <div className="w-full md:w-48">
+                <label className="block text-xs text-gray-400 mb-1.5">과목</label>
+                <input
+                  type="text"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  placeholder="예: 고1통합과학"
+                  required
+                  className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder:text-gray-500 focus:outline-none focus:border-blue-500"
+                />
+              </div>
         <div className="w-full md:w-28">
           <label className="block text-xs text-gray-400 mb-1.5">학년</label>
           <select
