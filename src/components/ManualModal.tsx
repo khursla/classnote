@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   BookOpen,
@@ -23,28 +24,28 @@ type ManualTab = 'overview' | 'students' | 'classes' | 'exams';
 export default function ManualModal({ isOpen, onClose }: ManualModalProps) {
   const [tab, setTab] = useState<ManualTab>('overview');
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         className="bg-[#161922] border border-gray-700 rounded-2xl w-full max-w-3xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
       >
         {/* 상단 헤더 */}
-        <div className="px-5 py-4 border-b border-gray-800 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-blue-600/20 border border-blue-500/30 text-blue-400">
+        <div className="px-5 py-4 border-b border-gray-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-blue-600/20 border border-blue-500/30 text-blue-400 shrink-0">
               <BookOpen size={18} />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-bold text-white">
                 ClassNote 사용설명서
               </h2>
-              <p className="text-[11px] sm:text-xs text-gray-400">
+              <p className="text-[11px] sm:text-xs text-gray-400 truncate">
                 강사용 수강생 · 클래스 · OMR 자동채점 · 성적 발송 가이드
               </p>
             </div>
@@ -52,7 +53,7 @@ export default function ManualModal({ isOpen, onClose }: ManualModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="text-gray-400 hover:text-white p-1.5 rounded-lg hover:bg-gray-800 transition"
+            className="text-gray-400 hover:text-white p-1.5 rounded-lg hover:bg-gray-800 transition shrink-0"
             title="닫기"
           >
             <X size={18} />
@@ -60,11 +61,11 @@ export default function ManualModal({ isOpen, onClose }: ManualModalProps) {
         </div>
 
         {/* 카테고리 탭 */}
-        <div className="px-5 pt-3 pb-2 border-b border-gray-800 bg-[#0f1117]/50 grid grid-cols-2 sm:grid-cols-4 gap-1.5 shrink-0">
+        <div className="px-4 sm:px-5 pt-3 pb-2.5 border-b border-gray-800 bg-[#0f1117]/50 grid grid-cols-2 sm:grid-cols-4 gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setTab('overview')}
-            className={`px-3 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap ${
+            className={`px-2.5 py-2 rounded-lg text-xs font-medium transition truncate ${
               tab === 'overview'
                 ? 'bg-blue-600 text-white'
                 : 'bg-[#161922] text-gray-400 hover:text-white'
@@ -75,7 +76,7 @@ export default function ManualModal({ isOpen, onClose }: ManualModalProps) {
           <button
             type="button"
             onClick={() => setTab('students')}
-            className={`px-3 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap ${
+            className={`px-2.5 py-2 rounded-lg text-xs font-medium transition truncate ${
               tab === 'students'
                 ? 'bg-blue-600 text-white'
                 : 'bg-[#161922] text-gray-400 hover:text-white'
@@ -86,7 +87,7 @@ export default function ManualModal({ isOpen, onClose }: ManualModalProps) {
           <button
             type="button"
             onClick={() => setTab('classes')}
-            className={`px-3 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap ${
+            className={`px-2.5 py-2 rounded-lg text-xs font-medium transition truncate ${
               tab === 'classes'
                 ? 'bg-blue-600 text-white'
                 : 'bg-[#161922] text-gray-400 hover:text-white'
@@ -97,13 +98,13 @@ export default function ManualModal({ isOpen, onClose }: ManualModalProps) {
           <button
             type="button"
             onClick={() => setTab('exams')}
-            className={`px-3 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap ${
+            className={`px-2.5 py-2 rounded-lg text-xs font-medium transition truncate ${
               tab === 'exams'
                 ? 'bg-blue-600 text-white'
                 : 'bg-[#161922] text-gray-400 hover:text-white'
             }`}
           >
-            4. OMR 채점 · 성적발송
+            4. OMR 채점 · 발송
           </button>
         </div>
 
@@ -275,6 +276,7 @@ export default function ManualModal({ isOpen, onClose }: ManualModalProps) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
