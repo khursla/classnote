@@ -1,5 +1,6 @@
 'use client';
 
+
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -19,12 +20,14 @@ import {
   Menu,
   X,
 } from 'lucide-react';
+import ManualModal from './ManualModal';
 
 export default function Sidebar() {
   const pathname = usePathname();
   const { profile, signOut } = useAuth();
   const [desktopOpen, setDesktopOpen] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [isManualOpen, setIsManualOpen] = useState(false);
 
   // 모바일에서 메뉴 이동 시 사이드바 자동 닫힘
   useEffect(() => {
@@ -168,6 +171,13 @@ export default function Sidebar() {
                 <div className="text-[11px] text-blue-400 mt-0.5">{roleLabel}</div>
               </div>
               <button
+             type="button"
+             onClick={() => setIsManualOpen(true)}
+             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium bg-blue-600/15 border border-blue-500/30 text-blue-300 hover:bg-blue-600/25 hover:text-white transition"
+           >
+             <BookOpen size={15} /> 사용설명서
+           </button>
+              <button
                 onClick={signOut}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-gray-400 hover:text-rose-400 hover:bg-rose-950/30 transition"
               >
@@ -175,6 +185,7 @@ export default function Sidebar() {
               </button>
             </div>
           )}
+          <ManualModal isOpen={isManualOpen} onClose={() => setIsManualOpen(false)} />
         </div>
       </aside>
     </>
