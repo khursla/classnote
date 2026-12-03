@@ -64,8 +64,10 @@ export default function Home() {
   const [name, setName] = useState('');
   const [subject, setSubject] = useState('');
   const [grade, setGrade] = useState('고1');
+  const [copyFromClassId, setCopyFromClassId] = useState('');
   const [selectedStudent, setSelectedStudent] = useState<StudentItem | null>(null);
   const [showAddStudents, setShowAddStudents] = useState(false);
+
   // 펼쳐진 반 상세 상태
   const [expandedClassId, setExpandedClassId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'students' | 'sessions' | 'exams'>('students');
@@ -91,7 +93,7 @@ export default function Home() {
       .select('*')
       .order('created_at', { ascending: false });
 
-   if (profile?.id && (profile.role === 'teacher' || !showAllTeachers)) {
+    if (profile?.id && (profile.role === 'teacher' || !showAllTeachers)) {
       query = query.eq('teacher_id', profile.id);
     }
     const { data, error } = await query;
@@ -104,6 +106,7 @@ export default function Home() {
       fetchClasses();
     }
   }, [profile, showAllTeachers]);
+
   const fetchClassDetails = async (classId: string) => {
     setDetailLoading(true);
 
@@ -128,15 +131,15 @@ export default function Home() {
         .eq('class_id', classId)
         .order('session_no', { ascending: true }),
       profile?.id
-          ? supabase
-              .from('exams')
-              .select('id, title, created_at')
-              .eq('teacher_id', profile.id)
-              .order('created_at', { ascending: false })
-          : supabase
-              .from('exams')
-              .select('id, title, created_at')
-              .order('created_at', { ascending: false }),
+        ? supabase
+            .from('exams')
+            .select('id, title, created_at')
+            .eq('teacher_id', profile.id)
+            .order('created_at', { ascending: false })
+        : supabase
+            .from('exams')
+            .select('id, title, created_at')
+            .order('created_at', { ascending: false }),
     ]);
 
     if (allStuRes.data) setAllStudents(allStuRes.data as StudentItem[]);
@@ -203,12 +206,79 @@ export default function Home() {
   const handleAddClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+
+    const { data: createdClass, error } = await supabase
+      .from('classes')
+      .insert([
+        {
+          name: name.trim(),
+          subject: subject.trim(),
+          grade,
+          status: '진행중',
+          teacher_id: profile?.id,
+        },
+      ])
+      .select('id')
+      .single();
+
+    if (error) {
+      alert('저장 실패: ' + error.message);
+      return;
+    }
+
+    // 기존(종강) 반 학생 그대로 가져오기
+    if (copyFromClassId && createdClass?.id) {
+      const { data: sourceStudents, error: fetchStuErr } = await supabase
+        .from('class_students')
+        .select('student_id')
+        .eq('class_id', copyFromClassId);
+
+      if (fetchStuErr) {
+        alert('클래스는 생성되었으나 기존 학생 조회에 실패했습니다: ' + fetchStuErr.message);
+      } else if (sourceStudents && sourceStudents.length > 0) {
+        const enrollPayload = sourceStudents.map((row: { student_id: string }) => ({
+          class_id: createdClass.id,
+          student_id: row.student_id,
+        }));
+        const { error: enrollErr } = await supabase
+          .from('class_students')
+          .insert(enrollPayload);
+
+        if (enrollErr) {
+          alert('클래스는 생성되었으나 학생 등록에 실패했습니다: ' + enrollErr.message);
+        } else {
+          alert(`새 클래스가 개설되었으며, 기존 반 수강생 ${sourceStudents.length}명이 등록되었습니다.`);
+        }
+      } else {
+        alert('새 클래스가 개설되었습니다. (선택한 기존 반에 등록된 수강생이 없어 빈 반으로 개설되었습니다.)');
+      }
+    }
+
+    setName('');
+    setSubject('');
+    setCopyFromClassId('');
+    fetchClasses();
+  };
+
+  // 클래스 종강 / 진행 재개 상태 전환
+  const handleToggleClassStatus = async (e: React.MouseEvent, cls: ClassItem) => {
+    e.stopPropagation();
+    const isCompleted = cls.status === '종강';
+    const nextStatus = isCompleted ? '진행중' : '종강';
+    const confirmMsg = isCompleted
+      ? `'${cls.name}' 클래스를 다시 '진행중' 상태로 변경할까요?`
+      : `'${cls.name}' 클래스를 '종강' 처리할까요?\n(종강 후에도 수강생·성적 기록은 유지되며, 새 반 개설 시 학생을 그대로 불러올 수 있습니다.)`;
+
+    if (!confirm(confirmMsg)) return;
+
     const { error } = await supabase
       .from('classes')
-      .insert([{ name: name.trim(), subject, grade, status: '진행중', teacher_id: profile?.id }]);
-    if (error) alert('저장 실패: ' + error.message);
-    else {
-      setName('');
+      .update({ status: nextStatus })
+      .eq('id', cls.id);
+
+    if (error) {
+      alert('상태 변경 실패: ' + error.message);
+    } else {
       fetchClasses();
     }
   };
@@ -283,7 +353,8 @@ export default function Home() {
     const { error } = await supabase.from('class_sessions').delete().eq('id', sessionId);
     if (!error) fetchClassDetails(classId);
   };
-const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editSessionNo, setEditSessionNo] = useState('');
   const [editSessionDate, setEditSessionDate] = useState('');
   const [editSessionTopic, setEditSessionTopic] = useState('');
@@ -442,13 +513,23 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
     }
   };
 
+  // 진행중 반이 위에 오고 종강 반이 아래에 오도록 정렬
+  const sortedClasses = [...classes].sort((a, b) => {
+    const aDone = a.status === '종강' ? 1 : 0;
+    const bDone = b.status === '종강' ? 1 : 0;
+    return aDone - bDone;
+  });
+
+  const completedClasses = classes.filter((c) => c.status === '종강');
+  const activeClasses = classes.filter((c) => c.status !== '종강');
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <p className="text-sm text-gray-400">
           운영 중인 클래스를 등록하고 관리합니다. 반명을 클릭하면 수강생·회차·시험 정보를 확인할 수 있습니다.
         </p>
-<div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           {profile?.role !== 'teacher' && (
             <button
               type="button"
@@ -471,30 +552,31 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
       {/* 새 클래스 추가 폼 */}
       <form
         onSubmit={handleAddClass}
-        className="bg-[#161922] border border-gray-800 rounded-xl p-5 flex flex-col md:flex-row gap-4 items-end"
+        className="bg-[#161922] border border-gray-800 rounded-xl p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end"
       >
-        <div className="flex-1 w-full">
+        <div className="sm:col-span-2 lg:col-span-3">
           <label className="block text-xs text-gray-400 mb-1.5">클래스명</label>
           <input
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="예: 26-2기말대비 고1통과_분당"
+            required
             className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
           />
         </div>
-        <div className="w-full md:w-48">
-                <label className="block text-xs text-gray-400 mb-1.5">과목</label>
-                <input
-                  type="text"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="예: 고1통합과학"
-                  required
-                  className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder:text-gray-500 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-        <div className="w-full md:w-28">
+        <div className="sm:col-span-1 lg:col-span-2">
+          <label className="block text-xs text-gray-400 mb-1.5">과목</label>
+          <input
+            type="text"
+            value={subject}
+            onChange={(e) => setSubject(e.target.value)}
+            placeholder="예: 고1통합과학"
+            required
+            className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder:text-gray-500 focus:outline-none focus:border-blue-500"
+          />
+        </div>
+        <div className="sm:col-span-1 lg:col-span-2">
           <label className="block text-xs text-gray-400 mb-1.5">학년</label>
           <select
             value={grade}
@@ -507,9 +589,39 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
             <option value="중등">중등</option>
           </select>
         </div>
+        <div className="sm:col-span-2 lg:col-span-3">
+          <label className="block text-xs text-gray-400 mb-1.5">
+            기존 반 학생 가져오기 (선택)
+          </label>
+          <select
+            value={copyFromClassId}
+            onChange={(e) => setCopyFromClassId(e.target.value)}
+            className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-gray-200 focus:outline-none focus:border-blue-500"
+          >
+            <option value="">불러오지 않음 (빈 반으로 개설)</option>
+            {completedClasses.length > 0 && (
+              <optgroup label="종강된 클래스">
+                {completedClasses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    [종강] {c.name} ({c.subject} · {c.grade})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {activeClasses.length > 0 && (
+              <optgroup label="진행중인 클래스">
+                {activeClasses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    [진행중] {c.name} ({c.subject} · {c.grade})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        </div>
         <button
           type="submit"
-          className="w-full md:w-auto flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-5 py-2.5 rounded-lg transition"
+          className="sm:col-span-2 lg:col-span-2 w-full flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2.5 rounded-lg transition whitespace-nowrap"
         >
           <Plus size={16} /> 클래스 추가
         </button>
@@ -518,37 +630,66 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
       {/* 클래스 목록 */}
       {loading ? (
         <div className="text-sm text-gray-400 py-8 text-center">클래스 목록을 불러오는 중...</div>
-      ) : classes.length === 0 ? (
+      ) : sortedClasses.length === 0 ? (
         <div className="bg-[#161922] border border-gray-800 rounded-xl p-10 text-center text-sm text-gray-400">
           등록된 클래스가 없습니다.
         </div>
       ) : (
         <div className="space-y-3">
-          {classes.map((cls) => {
+          {sortedClasses.map((cls) => {
             const isOpen = expandedClassId === cls.id;
+            const isCompleted = cls.status === '종강';
             return (
               <div
                 key={cls.id}
-                className="bg-[#161922] border border-gray-800 rounded-xl overflow-hidden transition"
+                className={`bg-[#161922] border rounded-xl overflow-hidden transition ${
+                  isCompleted && !isOpen
+                    ? 'border-gray-800/70 opacity-75 hover:opacity-100'
+                    : 'border-gray-800'
+                }`}
               >
                 {/* 반 카드 헤더 (클릭 시 펼침) */}
                 <div
                   onClick={() => handleToggleClass(cls.id)}
-                  className="p-5 flex items-center justify-between cursor-pointer hover:bg-gray-800/30 transition"
+                  className="p-4 sm:p-5 flex items-center justify-between gap-3 cursor-pointer hover:bg-gray-800/30 transition"
                 >
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-base font-bold text-white">{cls.name}</span>
-                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
+                    <span
+                      className={`text-sm sm:text-base font-bold break-keep ${
+                        isCompleted ? 'text-gray-300' : 'text-white'
+                      }`}
+                    >
+                      {cls.name}
+                    </span>
+                    <span
+                      className={`text-xs px-2.5 py-0.5 rounded-full whitespace-nowrap ${
+                        isCompleted
+                          ? 'bg-gray-700/80 text-gray-300 border border-gray-600/50'
+                          : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                    >
                       {cls.status}
                     </span>
-                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300">
+                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300 whitespace-nowrap">
                       {cls.subject}
                     </span>
-                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300">
+                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300 whitespace-nowrap">
                       {cls.grade}
                     </span>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => handleToggleClassStatus(e, cls)}
+                      className={`text-xs px-2.5 py-1 rounded-lg border font-medium transition whitespace-nowrap ${
+                        isCompleted
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20'
+                      }`}
+                      title={isCompleted ? '진행중으로 되돌리기' : '과정 종료(종강) 처리'}
+                    >
+                      {isCompleted ? '진행 재개' : '종강'}
+                    </button>
                     <button
                       onClick={(e) => handleDeleteClass(e, cls.id)}
                       className="text-gray-500 hover:text-rose-400 transition p-1"
@@ -562,7 +703,7 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
                       <ChevronDown size={18} className="text-gray-400" />
                     )}
                   </div>
-</div>
+                </div>
 
                 {/* 펼쳐진 상세 영역 */}
                 {isOpen && (
@@ -670,10 +811,11 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
                                       return (
                                         <label
                                           key={st.id}
-                                          className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition select-none ${checked
+                                          className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition select-none ${
+                                            checked
                                               ? 'bg-blue-600/20 border-blue-500 text-white'
                                               : 'bg-[#0f1117] border-gray-800 text-gray-300 hover:border-gray-600'
-                                            }`}
+                                          }`}
                                         >
                                           <input
                                             type="checkbox"
@@ -694,6 +836,7 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
                                 )}
                               </div>
                             )}
+
                             {/* 현재 등록된 수강생 목록 */}
                             <div className="space-y-2">
                               <div className="text-xs font-medium text-gray-400">
@@ -733,7 +876,8 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
                             </div>
                           </div>
                         )}
-{/* 탭 2: 수업 회차 정보 */}
+
+                        {/* 탭 2: 수업 회차 정보 */}
                         {activeTab === 'sessions' && (
                           <div className="space-y-4">
                             <form
@@ -983,6 +1127,7 @@ const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
           })}
         </div>
       )}
+
       {/* 학생 상세 정보 모달 */}
       {selectedStudent && (
         <div
