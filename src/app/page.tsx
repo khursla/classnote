@@ -36,6 +36,7 @@ interface StudentItem {
   student_phone?: string;
   parent_phone?: string;
   memo?: string;
+  created_at?: string;
 }
 
 interface SessionItem {
@@ -54,6 +55,23 @@ interface ExamSummary {
   created_at: string;
   resultCount: number;
   avgScore: number | null;
+}
+
+const GRADE_ORDER = ['중1', '중2', '중3', '고1', '고2', '고3', '졸업'];
+
+function getCurrentGrade(storedGrade: string, createdAt?: string): string {
+  if (!storedGrade) return '';
+  const normalized = storedGrade.replace(/\s+/g, '');
+  const idx = GRADE_ORDER.indexOf(normalized);
+  if (idx === -1 || !createdAt) return storedGrade;
+
+  const baseYear = new Date(createdAt).getFullYear();
+  const currentYear = new Date().getFullYear();
+  const diff = currentYear - baseYear;
+  if (diff <= 0) return GRADE_ORDER[idx];
+
+  const nextIdx = Math.min(idx + diff, GRADE_ORDER.length - 1);
+  return GRADE_ORDER[nextIdx];
 }
 
 export default function Home() {
@@ -112,7 +130,7 @@ export default function Home() {
 
     let allStuQuery = supabase
       .from('students')
-      .select('id, name, school, grade, parent_phone, student_phone')
+      .select('id, name, school, grade, parent_phone, student_phone, created_at')
       .order('name', { ascending: true });
 
     if (profile?.role === 'teacher' || (profile?.id && !showAllTeachers)) {
@@ -123,7 +141,7 @@ export default function Home() {
       allStuQuery,
       supabase
         .from('class_students')
-        .select('student_id, students(id, name, school, grade, parent_phone, student_phone)')
+        .select('student_id, students(id, name, school, grade, parent_phone, student_phone, created_at)')
         .eq('class_id', classId),
       supabase
         .from('class_sessions')
@@ -142,12 +160,22 @@ export default function Home() {
             .order('created_at', { ascending: false }),
     ]);
 
-    if (allStuRes.data) setAllStudents(allStuRes.data as StudentItem[]);
+    if (allStuRes.data) {
+      const mappedAll = (allStuRes.data as StudentItem[]).map((s) => ({
+        ...s,
+        grade: getCurrentGrade(s.grade, s.created_at),
+      }));
+      setAllStudents(mappedAll);
+    }
 
     if (enrollRes.data) {
       const list = enrollRes.data
         .map((row: any) => row.students)
-        .filter(Boolean) as StudentItem[];
+        .filter(Boolean)
+        .map((s: StudentItem) => ({
+          ...s,
+          grade: getCurrentGrade(s.grade, s.created_at),
+        })) as StudentItem[];
       setEnrolledStudents(list);
     } else {
       setEnrolledStudents([]);
@@ -586,7 +614,9 @@ export default function Home() {
             <option value="고1">고1</option>
             <option value="고2">고2</option>
             <option value="고3">고3</option>
-            <option value="중등">중등</option>
+            <option value="중1">중1</option>
+            <option value="중2">중2</option>
+            <option value="중3">중3</option>
           </select>
         </div>
         <div className="sm:col-span-2 lg:col-span-3">

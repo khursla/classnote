@@ -30,6 +30,7 @@ interface Student {
     parent_phone: string;
     student_phone: string;
     is_active: boolean;
+    created_at?: string;
 }
 
 interface EnrolledClass {
@@ -48,6 +49,37 @@ interface StudentExamResult {
         id: string;
         title: string;
     } | null;
+}
+
+const GRADE_ORDER = ['중1', '중2', '중3', '고1', '고2', '고3', '졸업'];
+
+function getCurrentGrade(storedGrade: string, createdAt?: string): string {
+    if (!storedGrade) return '';
+    const normalized = storedGrade.replace(/\s+/g, '');
+    const idx = GRADE_ORDER.indexOf(normalized);
+    if (idx === -1 || !createdAt) return storedGrade;
+
+    const baseYear = new Date(createdAt).getFullYear();
+    const currentYear = new Date().getFullYear();
+    const diff = currentYear - baseYear;
+    if (diff <= 0) return GRADE_ORDER[idx];
+
+    const nextIdx = Math.min(idx + diff, GRADE_ORDER.length - 1);
+    return GRADE_ORDER[nextIdx];
+}
+
+function toStoredGrade(displayGrade: string, createdAt?: string): string {
+    const normalized = displayGrade.replace(/\s+/g, '');
+    const idx = GRADE_ORDER.indexOf(normalized);
+    if (idx === -1 || !createdAt) return displayGrade;
+
+    const baseYear = new Date(createdAt).getFullYear();
+    const currentYear = new Date().getFullYear();
+    const diff = currentYear - baseYear;
+    if (diff <= 0) return GRADE_ORDER[idx];
+
+    const baseIdx = Math.max(0, idx - diff);
+    return GRADE_ORDER[baseIdx];
 }
 
 export default function StudentsPage() {
@@ -98,7 +130,11 @@ export default function StudentsPage() {
         ]);
 
         if (!studentRes.error && studentRes.data) {
-            setStudents(studentRes.data as Student[]);
+            const promotedStudents = (studentRes.data as Student[]).map((s) => ({
+                ...s,
+                grade: getCurrentGrade(s.grade, s.created_at),
+            }));
+            setStudents(promotedStudents);
         }
         if (!classRes.error && classRes.data) {
             setClassList(classRes.data);
@@ -154,7 +190,7 @@ export default function StudentsPage() {
         setEditForm({
             name: st.name || '',
             school: st.school || '',
-            grade: st.grade || '고1',
+            grade: st.grade.replace(/\s+/g, '') || '고1',
             parent_phone: st.parent_phone || '',
             student_phone: st.student_phone || '',
         });
@@ -166,17 +202,20 @@ export default function StudentsPage() {
         setEditingId(null);
     };
 
-    // 학생 수정 저장
+    // 학생 수정 저장 (다음 연도 자동 승급 기준 유지)
     const handleSaveEdit = async (e: React.MouseEvent, id: string) => {
         e.stopPropagation();
         if (!editForm.name.trim()) return alert('이름을 입력해 주세요.');
+
+        const targetStudent = students.find((s) => s.id === id);
+        const gradeToSave = toStoredGrade(editForm.grade, targetStudent?.created_at);
 
         const { error } = await supabase
             .from('students')
             .update({
                 name: editForm.name.trim(),
                 school: editForm.school.trim(),
-                grade: editForm.grade,
+                grade: gradeToSave,
                 parent_phone: editForm.parent_phone.trim(),
                 student_phone: editForm.student_phone.trim(),
             })
@@ -238,7 +277,7 @@ export default function StudentsPage() {
             .map((r) => ({
                 name: String(r['이름'] || r['name'] || '').trim(),
                 school: String(r['학교'] || r['school'] || '').trim(),
-                grade: String(r['학년'] || r['grade'] || '고1').trim(),
+                grade: String(r['학년'] || r['grade'] || '고1').replace(/\s+/g, '').trim(),
                 parent_phone: String(r['학부모 전화번호'] || r['학부모연락처'] || r['parent_phone'] || '').trim(),
                 student_phone: String(r['학생 전화번호'] || r['학생연락처'] || r['student_phone'] || '').trim(),
                 is_active: true,
@@ -358,6 +397,7 @@ export default function StudentsPage() {
         return (
             s.name?.toLowerCase().includes(q) ||
             s.school?.toLowerCase().includes(q) ||
+            s.grade?.toLowerCase().includes(q) ||
             s.parent_phone?.includes(q) ||
             s.student_phone?.includes(q)
         );
@@ -376,7 +416,7 @@ export default function StudentsPage() {
             {
                 이름: '김철수',
                 학교: '한솔고',
-                학년: '고2',
+                학년: '중3',
                 '학부모 전화번호': '010-2345-6789',
                 '학생 전화번호': '',
             },
@@ -446,6 +486,9 @@ export default function StudentsPage() {
                     <p className="text-sm text-gray-400">
                         총 <span className="text-white font-semibold">{filteredStudents.length}</span>명의 수강생
                     </p>
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+                        연도별 자동 승급 적용
+                    </span>
 
                     {profile?.role === 'admin' && (
                         <button
@@ -582,7 +625,7 @@ export default function StudentsPage() {
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="이름, 학교, 전화번호 검색..."
+                    placeholder="이름, 학교, 학년, 전화번호 검색..."
                     className="w-full bg-[#161922] border border-gray-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
                 />
             </div>
@@ -650,6 +693,7 @@ export default function StudentsPage() {
                                                             <option value="중1">중1</option>
                                                             <option value="중2">중2</option>
                                                             <option value="중3">중3</option>
+                                                            <option value="졸업">졸업</option>
                                                         </select>
                                                     </td>
                                                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
