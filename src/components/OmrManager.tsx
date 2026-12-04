@@ -44,13 +44,64 @@ interface OmrManagerProps {
   onSaved: () => void | Promise<void>;
 }
 
-// A4(210mm x 297mm) 고정 좌표 계산 (1~15번 좌측, 16~30번 우측)
-function getBubbleCenterMm(qNum: number, choice: number) {
-  const isRightCol = qNum > 15;
-  const row = isRightCol ? qNum - 16 : qNum - 1;
-  const xMm = (isRightCol ? 129 : 42) + (choice - 1) * 12;
+const ROWS_PER_COL = 15;
+
+// 문항 수에 따른 단 수 계산 (1~30번: 2단 / 31~45번: 3단 / 46~60번: 4단)
+function getColumnCount(maxMcqNum: number): number {
+  if (maxMcqNum <= 30) return 2;
+  if (maxMcqNum <= 45) return 3;
+  return 4;
+}
+
+// A4(210mm x 297mm) 기준 문항 번호·보기 버블 좌표 계산 (인쇄 & 스캔 공용)
+function getColumnLayout(qNum: number, colCount: number) {
+  const colIdx = Math.floor((qNum - 1) / ROWS_PER_COL);
+  const row = (qNum - 1) % ROWS_PER_COL;
   const yMm = 78 + row * 12.5;
-  return { xMm, yMm };
+
+  if (colCount === 2) {
+    const isRightCol = colIdx === 1;
+    return {
+      row,
+      yMm,
+      numLeftMm: isRightCol ? 112 : 25,
+      numWidthMm: 13,
+      firstChoiceX: isRightCol ? 129 : 42,
+      choiceStepMm: 12,
+    };
+  }
+
+  const totalBoxLeftMm = 23;
+  const totalBoxWidthMm = 164;
+  const colWidthMm = totalBoxWidthMm / colCount;
+  const colLeftMm = totalBoxLeftMm + colIdx * colWidthMm;
+
+  if (colCount === 3) {
+    return {
+      row,
+      yMm,
+      numLeftMm: colLeftMm + 1.5,
+      numWidthMm: 9.5,
+      firstChoiceX: colLeftMm + 15.5,
+      choiceStepMm: 8.5,
+    };
+  }
+
+  // 4단 (46~60문항)
+  return {
+    row,
+    yMm,
+    numLeftMm: colLeftMm + 1.0,
+    numWidthMm: 7.5,
+    firstChoiceX: colLeftMm + 11.5,
+    choiceStepMm: 6.6,
+  };
+}
+
+function getBubbleCenterMm(qNum: number, choice: number, colCount: number) {
+  const layout = getColumnLayout(qNum, colCount);
+  const xMm = layout.firstChoiceX + (choice - 1) * layout.choiceStepMm;
+  return { xMm, yMm: layout.yMm };
 }
 
 export default function OmrManager({
@@ -70,12 +121,13 @@ export default function OmrManager({
   if (!exam) return null;
 
   const mcqQuestions = (exam.questions || [])
-    .filter((q) => q.type === 'mcq' && q.num <= 30)
+    .filter((q) => q.type === 'mcq' && q.num <= 60)
     .sort((a, b) => a.num - b.num);
   const subjQuestions = (exam.questions || [])
     .filter((q) => q.type !== 'mcq')
     .sort((a, b) => a.num - b.num);
   const maxMcqNum = mcqQuestions.length > 0 ? Math.max(...mcqQuestions.map((q) => q.num)) : 0;
+  const colCount = getColumnCount(maxMcqNum);
 
   // 1. A4 OMR 용지 인쇄 / PDF 저장 창 열기
   const handlePrintOmr = async () => {
@@ -105,6 +157,31 @@ export default function OmrManager({
         return;
       }
 
+      const colWidthMm = 164 / colCount;
+      const numFontSizePt = colCount === 2 ? 10 : colCount === 3 ? 9.5 : 8.5;
+
+      let colHeadersHtml = '';
+      for (let i = 0; i < colCount; i++) {
+        const startQ = i * ROWS_PER_COL + 1;
+        const endQ = (i + 1) * ROWS_PER_COL;
+        const leftMm = (i * colWidthMm).toFixed(2);
+        const widthMm = colWidthMm.toFixed(2);
+
+        colHeadersHtml += `
+          <div style="position:absolute; left:${leftMm}mm; top:0; width:${widthMm}mm; height:7mm; line-height:7mm;
+                      background:#111; color:#fff; font-size:8.5pt; font-weight:700; text-align:center;
+                      box-sizing:border-box; ${i > 0 ? 'border-left:1px solid #fff;' : ''}">
+            ${startQ}번 ~ ${endQ}번 답안란
+          </div>
+        `;
+
+        if (i > 0) {
+          colHeadersHtml += `
+            <div style="position:absolute; left:${leftMm}mm; top:7mm; width:0; height:190mm; border-left:1px dashed #9ca3af;"></div>
+          `;
+        }
+      }
+
       const pagesHtml: string[] = [];
 
       for (const target of targets) {
@@ -116,23 +193,22 @@ export default function OmrManager({
 
         let bubblesHtml = '';
         for (let q = 1; q <= maxMcqNum; q++) {
-          const isRight = q > 15;
-          const row = isRight ? q - 16 : q - 1;
-          const yMm = 78 + row * 12.5;
-          const numLeftMm = isRight ? 112 : 25;
+          const layout = getColumnLayout(q, colCount);
 
           bubblesHtml += `
-            <div style="position:absolute; left:${numLeftMm}mm; top:${yMm - 3.4}mm; width:13mm; height:6.8mm;
-                        line-height:6.8mm; font-size:10pt; font-weight:700; text-align:right; padding-right:2mm;
-                        background:${row % 2 === 1 ? '#f3f4f6' : 'transparent'}; border-radius:2px;">
+            <div style="position:absolute; left:${layout.numLeftMm.toFixed(2)}mm; top:${(layout.yMm - 3.4).toFixed(2)}mm;
+                        width:${layout.numWidthMm.toFixed(2)}mm; height:6.8mm;
+                        line-height:6.8mm; font-size:${numFontSizePt}pt; font-weight:700; text-align:right; padding-right:1.5mm;
+                        box-sizing:border-box; background:${layout.row % 2 === 1 ? '#f3f4f6' : 'transparent'}; border-radius:2px;">
               ${q}
             </div>
           `;
 
           for (let c = 1; c <= 5; c++) {
-            const { xMm, yMm: cy } = getBubbleCenterMm(q, c);
+            const { xMm, yMm: cy } = getBubbleCenterMm(q, c, colCount);
             bubblesHtml += `
-              <div style="position:absolute; left:${xMm - 1.8}mm; top:${cy - 3.2}mm; width:3.6mm; height:6.4mm;
+              <div style="position:absolute; left:${(xMm - 1.8).toFixed(2)}mm; top:${(cy - 3.2).toFixed(2)}mm;
+                          width:3.6mm; height:6.4mm;
                           border:1.1px solid #222; border-radius:999px; box-sizing:border-box;
                           text-align:center; line-height:5.8mm; font-size:6.8pt; color:#9ca3af; font-weight:600;">
                 ${c}
@@ -179,16 +255,8 @@ export default function OmrManager({
 
             <!-- 답안 영역 외곽선 -->
             <div style="position:absolute; left:23mm; top:66mm; width:164mm; height:197mm;
-                        border:1.5px solid #111; border-radius:4px; box-sizing:border-box;">
-              <div style="position:absolute; left:0; top:0; width:82mm; height:7mm; line-height:7mm;
-                          background:#111; color:#fff; font-size:8.5pt; font-weight:700; text-align:center;">
-                1번 ~ 15번 답안란
-              </div>
-              <div style="position:absolute; left:82mm; top:0; width:82mm; height:7mm; line-height:7mm;
-                          background:#111; color:#fff; font-size:8.5pt; font-weight:700; text-align:center; border-left:1px solid #fff;">
-                16번 ~ 30번 답안란
-              </div>
-              <div style="position:absolute; left:82mm; top:7mm; width:0; height:190mm; border-left:1px dashed #9ca3af;"></div>
+                        border:1.5px solid #111; border-radius:4px; box-sizing:border-box; overflow:hidden;">
+              ${colHeadersHtml}
             </div>
 
             ${bubblesHtml}
@@ -269,7 +337,7 @@ export default function OmrManager({
       }
     }
 
-    const box = Math.max(12, Math.round(w * 0.032)); // 8mm보다 약간 작은 탐색 박스
+    const box = Math.max(12, Math.round(w * 0.032));
     const searchW = Math.round(w * 0.18);
     const searchH = Math.round(h * 0.18);
     const marginX = Math.round(w * 0.015);
@@ -298,7 +366,6 @@ export default function OmrManager({
 
       if (bestScore < box * box * 0.65 || bestX < 0) return null;
 
-      // 검출된 사각형 주변의 실제 어두운 픽셀 무게중심 계산
       const pad = Math.round(box * 0.35);
       const rx0 = Math.max(0, bestX - pad);
       const ry0 = Math.max(0, bestY - pad);
@@ -329,7 +396,7 @@ export default function OmrManager({
     return { tl, tr, bl, br };
   };
 
-  // 단일 이미지(Canvas)에서 QR + 30문항 버블 판독
+  // 단일 이미지(Canvas)에서 QR + 전체 객관식 버블 판독
   const processCanvas = (canvas: HTMLCanvasElement, pageNo: number): ScannedSheet => {
     const ctx = canvas.getContext('2d')!;
     const w = canvas.width;
@@ -385,7 +452,8 @@ export default function OmrManager({
     const br = corners.br || { x: (195 / 210) * w, y: (282 / 297) * h };
 
     const topSpanPx = Math.hypot(tr.x - tl.x, tr.y - tl.y);
-    const sampleRadiusPx = Math.max(4, Math.round((1.25 / 180) * topSpanPx));
+    const radiusMm = colCount >= 3 ? 1.15 : 1.25;
+    const sampleRadiusPx = Math.max(4, Math.round((radiusMm / 180) * topSpanPx));
 
     // 디버그 확인용 미리보기 캔버스 생성
     const prevCanvas = document.createElement('canvas');
@@ -411,7 +479,7 @@ export default function OmrManager({
       const centers: { px: number; py: number }[] = [];
 
       for (let c = 1; c <= 5; c++) {
-        const { xMm, yMm } = getBubbleCenterMm(q.num, c);
+        const { xMm, yMm } = getBubbleCenterMm(q.num, c, colCount);
         const u = (xMm - 15) / 180;
         const v = (yMm - 15) / 267;
         const px =
@@ -518,7 +586,7 @@ export default function OmrManager({
           for (let p = 1; p <= pdf.numPages; p++) {
             const page = await pdf.getPage(p);
             const baseViewport = page.getViewport({ scale: 1 });
-            const scale = 1654 / baseViewport.width; // 약 200 DPI 기준 해상도 통일
+            const scale = 1654 / baseViewport.width;
             const viewport = page.getViewport({ scale });
 
             const canvas = document.createElement('canvas');
