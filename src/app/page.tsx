@@ -770,13 +770,28 @@ export default function StudentsPage() {
     const transferActiveClasses = transferDestClasses.filter((c) => c.status !== '종강');
     const transferCompletedClasses = transferDestClasses.filter((c) => c.status === '종강');
 
+    // 반별 수강생 수 맵
+    const studentIdSet = new Set(students.map((s) => s.id));
+    const classStudentCountMap = new Map<string, number>();
+    classLinks.forEach((l) => {
+        if (studentIdSet.has(l.student_id)) {
+            classStudentCountMap.set(l.class_id, (classStudentCountMap.get(l.class_id) || 0) + 1);
+        }
+    });
+
+    const sortedVisibleClasses = [...visibleClasses].sort((a, b) => {
+        const aDone = a.status === '종강' ? 1 : 0;
+        const bDone = b.status === '종강' ? 1 : 0;
+        return aDone - bDone;
+    });
+
     return (
         <div className="space-y-5">
             {/* 상단 요약 + 필터 + 반별 엑셀 업로드 */}
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                     <p className="text-sm text-gray-400">
-                        총 <span className="text-white font-semibold">{filteredStudents.length}</span>명의 수강생
+                        총 <span className="text-blue-400 font-bold">{filteredStudents.length}</span>명의 수강생
                     </p>
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
                         연도별 자동 승급 적용
@@ -796,6 +811,7 @@ export default function StudentsPage() {
                             onClick={() => {
                                 setShowAllTeachers((prev) => !prev);
                                 setSelectedClassFilter('all');
+                                setSelectedIds([]);
                             }}
                             className={`px-2.5 py-1 rounded-lg text-xs border transition ${
                                 showAllTeachers
@@ -805,21 +821,6 @@ export default function StudentsPage() {
                         >
                             {showAllTeachers ? allStudentsLabel : '내 반 학생만 보기'}
                         </button>
-                    )}
-
-                    {visibleClasses.length > 0 && (
-                        <select
-                            value={selectedClassFilter}
-                            onChange={(e) => setSelectedClassFilter(e.target.value)}
-                            className="bg-[#161922] border border-gray-700 rounded-lg px-2.5 py-1 text-xs text-gray-200"
-                        >
-                            <option value="all">{showAllTeachers ? '전체 반 보기' : '내 반 전체'}</option>
-                            {visibleClasses.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                    {c.name}
-                                </option>
-                            ))}
-                        </select>
                     )}
                 </div>
 
@@ -864,6 +865,68 @@ export default function StudentsPage() {
                     </button>
                 </div>
             </div>
+
+            {/* 반 목록 카드 바 (반을 클릭하면 해당 반 수강생만 표시되어 선택 후 바로 전반 가능) */}
+            {sortedVisibleClasses.length > 0 && (
+                <div className="bg-[#161922] border border-gray-800 rounded-xl p-3.5 space-y-2.5">
+                    <div className="text-xs font-medium text-gray-400 flex items-center gap-1.5">
+                        <BookOpen size={13} className="text-blue-400" />
+                        <span>클래스별 보기 (반을 선택하면 해당 반 학생 목록이 표시됩니다)</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSelectedClassFilter('all');
+                                setSelectedIds([]);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
+                                selectedClassFilter === 'all'
+                                    ? 'bg-blue-600 border-blue-500 text-white'
+                                    : 'bg-[#0f1117] border-gray-700 text-gray-300 hover:border-gray-500'
+                            }`}
+                        >
+                            전체 ({students.length}명)
+                        </button>
+                        {sortedVisibleClasses.map((c) => {
+                            const active = selectedClassFilter === c.id;
+                            const count = classStudentCountMap.get(c.id) || 0;
+                            const isDone = c.status === '종강';
+                            return (
+                                <button
+                                    key={c.id}
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedClassFilter(c.id);
+                                        setSelectedIds([]);
+                                    }}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition flex items-center gap-1.5 ${
+                                        active
+                                            ? 'bg-blue-600 border-blue-500 text-white'
+                                            : isDone
+                                            ? 'bg-[#0f1117]/60 border-gray-800 text-gray-400 hover:border-gray-600'
+                                            : 'bg-[#0f1117] border-gray-700 text-gray-200 hover:border-gray-500'
+                                    }`}
+                                >
+                                    {isDone && (
+                                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-gray-700 text-gray-300">
+                                            종강
+                                        </span>
+                                    )}
+                                    <span>{c.name}</span>
+                                    <span
+                                        className={`text-[11px] ${
+                                            active ? 'text-blue-100' : 'text-gray-400'
+                                        }`}
+                                    >
+                                        ({count}명)
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
 
             {/* 학생 추가 폼 */}
             <form
