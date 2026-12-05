@@ -26,6 +26,8 @@ interface ClassItem {
   subject: string;
   grade: string;
   status: string;
+  teacher_id?: string | null;
+  academy_id?: string | null;
 }
 
 interface StudentItem {
@@ -104,16 +106,41 @@ export default function Home() {
   const [selectedSessionExamId, setSelectedSessionExamId] = useState<string>('');
   const [classExams, setClassExams] = useState<ExamSummary[]>([]);
 
+  const isAdminRole = profile?.role === 'admin' || profile?.role === 'academy_admin';
+
+  // 소속 학원의 강사 ID 목록 조회 (학원 관리자 및 학원 소속 강사용)
+  const getAcademyTeacherIds = async (): Promise<string[]> => {
+    if (!profile?.academy_id) return profile?.id ? [profile.id] : [];
+    const { data } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('academy_id', profile.academy_id);
+    const ids = new Set<string>((data || []).map((m: { id: string }) => m.id));
+    if (profile.id) ids.add(profile.id);
+    return Array.from(ids);
+  };
+
   const fetchClasses = async () => {
+    if (!profile?.id) return;
     setLoading(true);
     let query = supabase
       .from('classes')
       .select('*')
       .order('created_at', { ascending: false });
 
-    if (profile?.id && (profile.role === 'teacher' || !showAllTeachers)) {
+    if (profile.role === 'admin') {
+      if (!showAllTeachers) {
+        query = query.eq('teacher_id', profile.id);
+      }
+    } else if (profile.role === 'academy_admin' && profile.academy_id && showAllTeachers) {
+      const memberIds = await getAcademyTeacherIds();
+      query = query.or(
+        `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`
+      );
+    } else {
       query = query.eq('teacher_id', profile.id);
     }
+
     const { data, error } = await query;
     if (!error && data) setClasses(data);
     setLoading(false);
@@ -126,6 +153,7 @@ export default function Home() {
   }, [profile, showAllTeachers]);
 
   const fetchClassDetails = async (classId: string) => {
+    if (!profile?.id) return;
     setDetailLoading(true);
 
     let allStuQuery = supabase
@@ -133,8 +161,26 @@ export default function Home() {
       .select('id, name, school, grade, parent_phone, student_phone, created_at')
       .order('name', { ascending: true });
 
-    if (profile?.role === 'teacher' || (profile?.id && !showAllTeachers)) {
+    let examQuery = supabase
+      .from('exams')
+      .select('id, title, created_at')
+      .order('created_at', { ascending: false });
+
+    if (profile.role === 'admin') {
+      if (!showAllTeachers) {
+        allStuQuery = allStuQuery.eq('teacher_id', profile.id);
+        examQuery = examQuery.eq('teacher_id', profile.id);
+      }
+    } else if (profile.academy_id) {
+      // 같은 학원 소속 학생 및 시험지 공유 (개인 강사/타 학원과 완전 분리)
+      const memberIds = await getAcademyTeacherIds();
+      const scopeFilter = `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`;
+      allStuQuery = allStuQuery.or(scopeFilter);
+      examQuery = examQuery.or(scopeFilter);
+    } else {
+      // 학원번호 없는 개인 강사: 본인 데이터만 조회
       allStuQuery = allStuQuery.eq('teacher_id', profile.id);
+      examQuery = examQuery.eq('teacher_id', profile.id);
     }
 
     const [allStuRes, enrollRes, sessRes, examRes] = await Promise.all([
@@ -148,16 +194,7 @@ export default function Home() {
         .select('*')
         .eq('class_id', classId)
         .order('session_no', { ascending: true }),
-      profile?.id
-        ? supabase
-            .from('exams')
-            .select('id, title, created_at')
-            .eq('teacher_id', profile.id)
-            .order('created_at', { ascending: false })
-        : supabase
-            .from('exams')
-            .select('id, title, created_at')
-            .order('created_at', { ascending: false }),
+      examQuery,
     ]);
 
     if (allStuRes.data) {
@@ -244,6 +281,7 @@ export default function Home() {
           grade,
           status: '진행중',
           teacher_id: profile?.id,
+          academy_id: profile?.academy_id || null,
         },
       ])
       .select('id')
@@ -551,6 +589,11 @@ export default function Home() {
   const completedClasses = classes.filter((c) => c.status === '종강');
   const activeClasses = classes.filter((c) => c.status !== '종강');
 
+  const allTeachersLabel =
+    profile?.role === 'academy_admin'
+      ? `${profile?.academy_name || '우리 학원'} 전체 반 보는 중`
+      : '전체 강사 반 보는 중';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -558,7 +601,7 @@ export default function Home() {
           운영 중인 클래스를 등록하고 관리합니다. 반명을 클릭하면 수강생·회차·시험 정보를 확인할 수 있습니다.
         </p>
         <div className="flex items-center gap-2 shrink-0">
-          {profile?.role !== 'teacher' && (
+          {isAdminRole && (
             <button
               type="button"
               onClick={() => setShowAllTeachers((prev) => !prev)}
@@ -568,7 +611,7 @@ export default function Home() {
                   : 'bg-[#161922] border-gray-700 text-gray-300 hover:text-white'
               }`}
             >
-              {showAllTeachers ? '전체 강사 반 보는 중' : '내 반만 보기'}
+              {showAllTeachers ? allTeachersLabel : '내 반만 보기'}
             </button>
           )}
           <div className="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-lg">
@@ -601,7 +644,7 @@ export default function Home() {
             onChange={(e) => setSubject(e.target.value)}
             placeholder="예: 고1통합과학"
             required
-            className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder:text-gray-500 focus:outline-none focus:border-blue-500"
+            className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3.5 py-2.5 text-sm text-white placeholder:text-gray-500 focus:outline-none focus:border-blue-500"
           />
         </div>
         <div className="sm:col-span-1 lg:col-span-2">

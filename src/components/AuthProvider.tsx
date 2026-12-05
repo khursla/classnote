@@ -9,8 +9,11 @@ export interface UserProfile {
   id: string;
   email: string | null;
   name: string | null;
-  role: 'admin' | 'teacher' | 'student';
+  role: 'admin' | 'academy_admin' | 'teacher' | 'student';
   student_id: string | null;
+  academy_id: string | null;
+  academy_name?: string | null;
+  academy_code?: string | null;
 }
 
 interface AuthContextType {
@@ -45,8 +48,34 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       .select('*')
       .eq('id', userId)
       .single();
-    if (data) setProfile(data as UserProfile);
-    else setProfile(null);
+
+    if (!data) {
+      setProfile(null);
+      return;
+    }
+
+    let academyName: string | null = null;
+    let academyCode: string | null = null;
+
+    if (data.academy_id) {
+      const { data: academyData } = await supabase
+        .from('academies')
+        .select('name, code')
+        .eq('id', data.academy_id)
+        .maybeSingle();
+
+      if (academyData) {
+        academyName = academyData.name;
+        academyCode = academyData.code;
+      }
+    }
+
+    setProfile({
+      ...(data as UserProfile),
+      academy_id: data.academy_id ?? null,
+      academy_name: academyName,
+      academy_code: academyCode,
+    });
   };
 
   const refreshProfile = async () => {
@@ -104,7 +133,11 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
         router.replace('/my-report');
         return;
       }
-      if (profile.role === 'teacher' && pathname.startsWith('/admin')) {
+      if (
+        profile.role !== 'admin' &&
+        profile.role !== 'academy_admin' &&
+        pathname.startsWith('/admin')
+      ) {
         router.replace('/');
         return;
       }

@@ -38,12 +38,15 @@ interface Exam {
   question_count: number;
   questions: Question[];
   file_url?: string | null;
+  teacher_id?: string | null;
+  academy_id?: string | null;
 }
 
 interface Student {
   id: string;
   name: string;
   school: string;
+  teacher_id?: string | null;
 }
 
 interface ExamResult {
@@ -86,6 +89,7 @@ export default function ExamsPage() {
   const [classSessions, setClassSessions] = useState<any[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [results, setResults] = useState<ExamResult[]>([]);
+  const [showAllTeachers, setShowAllTeachers] = useState(false);
 
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
@@ -109,26 +113,73 @@ export default function ExamsPage() {
   const [examProgress, setExamProgress] = useState('');
   const [examNotice, setExamNotice] = useState('');
 
-  // 초기 데이터 불러오기
+  const isAdminRole = profile?.role === 'admin' || profile?.role === 'academy_admin';
+
+  // 초기 데이터 불러오기 (학원별 / 개인별 완전 분리)
   const fetchBaseData = async () => {
     if (!profile?.id) return;
 
-    const clsQuery = supabase
+    let clsQuery = supabase
       .from('classes')
       .select('id, name')
-      .eq('teacher_id', profile.id)
       .order('created_at', { ascending: false });
 
-    const exmQuery = supabase
+    let exmQuery = supabase
       .from('exams')
       .select('*')
-      .eq('teacher_id', profile.id)
       .order('created_at', { ascending: false });
 
-    const stuQuery = supabase
+    let stuQuery = supabase
       .from('students')
-      .select('*')
+      .select('id, name, school, teacher_id')
       .order('name', { ascending: true });
+
+    if (profile.role === 'admin') {
+      if (!showAllTeachers) {
+        clsQuery = clsQuery.eq('teacher_id', profile.id);
+        exmQuery = exmQuery.eq('teacher_id', profile.id);
+        stuQuery = stuQuery.eq('teacher_id', profile.id);
+      }
+    } else if (profile.role === 'academy_admin' && profile.academy_id && showAllTeachers) {
+      // 학원 관리자 전체 보기: 본인 학원 소속 데이터만 조회
+      const { data: members } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('academy_id', profile.academy_id);
+
+      const memberIds = Array.from(
+        new Set<string>([
+          profile.id,
+          ...((members || []).map((m: { id: string }) => m.id)),
+        ])
+      );
+      const scopeFilter = `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`;
+      clsQuery = clsQuery.or(scopeFilter);
+      exmQuery = exmQuery.or(scopeFilter);
+      stuQuery = stuQuery.or(scopeFilter);
+    } else if (profile.academy_id) {
+      // 학원 소속 강사 (또는 학원 관리자의 '내 시험지만 보기')
+      const { data: members } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('academy_id', profile.academy_id);
+
+      const memberIds = Array.from(
+        new Set<string>([
+          profile.id,
+          ...((members || []).map((m: { id: string }) => m.id)),
+        ])
+      );
+      const scopeFilter = `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`;
+      clsQuery = clsQuery.eq('teacher_id', profile.id);
+      exmQuery = exmQuery.eq('teacher_id', profile.id);
+      stuQuery = stuQuery.or(scopeFilter);
+    } else {
+      // 학원번호 없는 개인 강사: 본인 계정 데이터만 독립 조회
+      clsQuery = clsQuery.eq('teacher_id', profile.id);
+      exmQuery = exmQuery.eq('teacher_id', profile.id);
+      stuQuery = stuQuery.eq('teacher_id', profile.id);
+    }
 
     const [clsRes, stuRes, exmRes, csRes, sessRes] = await Promise.all([
       clsQuery,
@@ -151,9 +202,12 @@ export default function ExamsPage() {
           .filter((l: any) => myClassIds.has(l.class_id))
           .map((l: any) => l.student_id)
       );
-      const myStudents = stuRes.data.filter(
-        (s: any) => s.teacher_id === profile.id || myEnrolledIds.has(s.id)
-      );
+      const myStudents =
+        profile.role === 'admin' && showAllTeachers
+          ? (stuRes.data as Student[])
+          : (stuRes.data as Student[]).filter(
+              (s) => s.teacher_id === profile.id || myEnrolledIds.has(s.id)
+            );
       setStudents(myStudents);
       if (myStudents.length > 0 && !selectedStudentId) {
         setSelectedStudentId(myStudents[0].id);
@@ -162,15 +216,20 @@ export default function ExamsPage() {
 
     if (exmRes.data) {
       setExams(exmRes.data);
-      if (exmRes.data.length > 0 && !selectedExamId) {
-        setSelectedExamId(exmRes.data[0].id);
+      if (exmRes.data.length > 0) {
+        const stillExists = exmRes.data.some((ex: any) => ex.id === selectedExamId);
+        if (!selectedExamId || !stillExists) {
+          setSelectedExamId(exmRes.data[0].id);
+        }
+      } else {
+        setSelectedExamId('');
       }
     }
   };
 
   useEffect(() => {
     fetchBaseData();
-  }, [profile]);
+  }, [profile, showAllTeachers]);
 
   // 선택된 시험지의 채점 결과 불러오기
   const fetchResults = async (examId: string) => {
@@ -392,7 +451,7 @@ export default function ExamsPage() {
       answer: cleanAnswerText(q.answer),
     }));
 
-    const payload = {
+    const basePayload = {
       title: examTitle.trim(),
       class_id: examClassId || null,
       question_count: cleanedQuestions.length,
@@ -405,14 +464,23 @@ export default function ExamsPage() {
     if (editingExamId) {
       const { error } = await supabase
         .from('exams')
-        .update(payload)
+        .update({
+          ...basePayload,
+          academy_id: selectedExam?.academy_id ?? profile?.academy_id ?? null,
+        })
         .eq('id', editingExamId);
       setUploading(false);
       if (error) return alert('수정 실패: ' + error.message);
     } else {
       const { data, error } = await supabase
         .from('exams')
-        .insert([{ ...payload, teacher_id: profile?.id }])
+        .insert([
+          {
+            ...basePayload,
+            teacher_id: profile?.id,
+            academy_id: profile?.academy_id || null,
+          },
+        ])
         .select()
         .single();
       setUploading(false);
@@ -533,7 +601,6 @@ export default function ExamsPage() {
     if (questions.length === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // 입력창(input, textarea, select)에 타이핑 중일 때는 무시
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -541,7 +608,6 @@ export default function ExamsPage() {
       if (!currentQ) return;
       const qKey = String(currentQ.num ?? activeQIndex + 1);
 
-      // 1~5 숫자키 입력 -> 답안 저장 후 (복수 정답은 정답 개수만큼 입력 시) 다음 문항으로 자동 이동
       if (['1', '2', '3', '4', '5'].includes(e.key)) {
         e.preventDefault();
         const correctAns = cleanAnswerText(currentQ.answer || '');
@@ -576,7 +642,6 @@ export default function ExamsPage() {
         return;
       }
 
-      // 방향키 이동 (3열 그리드 기준)
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         setActiveQIndex((prev) => Math.min(questions.length - 1, prev + 1));
@@ -636,6 +701,11 @@ export default function ExamsPage() {
     };
   }, [results, filteredStudents]);
 
+  const allExamsLabel =
+    profile?.role === 'academy_admin'
+      ? `${profile?.academy_name || '우리 학원'} 전체 시험지 보는 중`
+      : '전체 강사 시험지 보는 중';
+
   return (
     <div>
       {/* 상단 헤더 */}
@@ -646,12 +716,27 @@ export default function ExamsPage() {
             시험지(PDF/이미지)와 정답을 등록하고 학생별 답안을 입력하면 즉시 자동채점 후 DB에 저장됩니다.
           </p>
         </div>
-        <button
-          onClick={openCreateModal}
-          className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2.5 rounded-lg flex items-center gap-1.5 transition"
-        >
-          <Plus size={16} /> 새 시험지 업로드
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdminRole && (
+            <button
+              type="button"
+              onClick={() => setShowAllTeachers((prev) => !prev)}
+              className={`px-3 py-2 rounded-lg text-xs font-medium border transition ${
+                showAllTeachers
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  : 'bg-[#161922] border-gray-700 text-gray-300 hover:text-white'
+              }`}
+            >
+              {showAllTeachers ? allExamsLabel : '내 시험지만 보기'}
+            </button>
+          )}
+          <button
+            onClick={openCreateModal}
+            className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2.5 rounded-lg flex items-center gap-1.5 transition"
+          >
+            <Plus size={16} /> 새 시험지 업로드
+          </button>
+        </div>
       </div>
 
       {/* 시험지 선택 바 */}

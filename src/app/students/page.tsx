@@ -31,6 +31,8 @@ interface Student {
     student_phone: string;
     is_active: boolean;
     created_at?: string;
+    teacher_id?: string | null;
+    academy_id?: string | null;
 }
 
 interface EnrolledClass {
@@ -114,19 +116,50 @@ export default function StudentsPage() {
 
     const [showAllTeachers, setShowAllTeachers] = useState(false);
     const [classList, setClassList] = useState<
-        { id: string; name: string; subject?: string; grade?: string; teacher_id?: string }[]
+        { id: string; name: string; subject?: string; grade?: string; teacher_id?: string | null; academy_id?: string | null }[]
     >([]);
     const [classLinks, setClassLinks] = useState<{ class_id: string; student_id: string }[]>([]);
     const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
     const [uploadClassId, setUploadClassId] = useState<string>('');
 
+    const isAdminRole = profile?.role === 'admin' || profile?.role === 'academy_admin';
+
     const fetchStudents = async () => {
+        if (!profile?.id) return;
+
+        let studentQuery = supabase.from('students').select('*').order('name', { ascending: true });
+        let classQuery = supabase
+            .from('classes')
+            .select('id, name, subject, grade, teacher_id, academy_id')
+            .order('created_at', { ascending: false });
+
+        if (profile.role === 'admin') {
+            // 최고 관리자: 전체 조회
+        } else if (profile.academy_id) {
+            // 학원 관리자 및 학원 소속 강사: 본인 학원 소속 데이터만 조회 (타 학원/개인 강사 분리)
+            const { data: members } = await supabase
+                .from('profiles')
+                .select('id')
+                .eq('academy_id', profile.academy_id);
+
+            const memberIds = Array.from(
+                new Set<string>([
+                    profile.id,
+                    ...((members || []).map((m: { id: string }) => m.id)),
+                ])
+            );
+            const scopeFilter = `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`;
+            studentQuery = studentQuery.or(scopeFilter);
+            classQuery = classQuery.or(scopeFilter);
+        } else {
+            // 학원번호 없는 개인 강사: 본인 계정 데이터만 독립 조회
+            studentQuery = studentQuery.eq('teacher_id', profile.id);
+            classQuery = classQuery.eq('teacher_id', profile.id);
+        }
+
         const [studentRes, classRes, linkRes] = await Promise.all([
-            supabase.from('students').select('*').order('name', { ascending: true }),
-            supabase
-                .from('classes')
-                .select('id, name, subject, grade, teacher_id')
-                .order('created_at', { ascending: false }),
+            studentQuery,
+            classQuery,
             supabase.from('class_students').select('class_id, student_id'),
         ]);
 
@@ -167,9 +200,10 @@ export default function StudentsPage() {
         ]);
 
         if (classRes.data) {
+            const allowedClassIds = new Set(classList.map((c) => c.id));
             const list = classRes.data
                 .map((row: any) => row.classes)
-                .filter(Boolean) as EnrolledClass[];
+                .filter((cls: EnrolledClass | null) => cls && (profile?.role === 'admin' || allowedClassIds.has(cls.id))) as EnrolledClass[];
             setEnrolledClasses(list);
         } else {
             setEnrolledClasses([]);
@@ -243,6 +277,7 @@ export default function StudentsPage() {
                 student_phone: form.student_phone.trim(),
                 is_active: true,
                 teacher_id: profile?.id,
+                academy_id: profile?.academy_id || null,
             },
         ]);
 
@@ -308,6 +343,7 @@ export default function StudentsPage() {
                 student_phone: String(r['학생 전화번호'] || r['학생연락처'] || r['student_phone'] || '').trim(),
                 is_active: true,
                 teacher_id: profile?.id,
+                academy_id: profile?.academy_id || null,
             }))
             .filter((r) => r.name);
 
@@ -317,7 +353,7 @@ export default function StudentsPage() {
             return;
         }
 
-        // 기존 동일 학생(이름 + 연락처 일치) 확인하여 중복 등록 방지
+        // 같은 학원(또는 개인 계정) 내 기존 동일 학생 확인하여 중복 등록 방지
         const toInsert: typeof payload = [];
         const matchedStudentIds: string[] = [];
 
@@ -390,7 +426,7 @@ export default function StudentsPage() {
         e.target.value = '';
     };
 
-    // 현재 표시 범위의 반 목록 (기본: 내 반만 / 전체 보기 시: 전체 반)
+    // 현재 표시 범위의 반 목록 (기본: 내 반만 / 전체 보기 시: 소속 학원 또는 전체 반)
     const visibleClasses = showAllTeachers
         ? classList
         : classList.filter((c) => c.teacher_id === profile?.id);
@@ -405,7 +441,7 @@ export default function StudentsPage() {
         // 1. 내 반 학생만 보기 필터 (반 미배정 신규 등록 학생 포함)
         if (!showAllTeachers) {
             const isInMyClass = visibleClassStudentIds.has(s.id);
-            const isMyUnassigned = (s as any).teacher_id === profile?.id && !allEnrolledStudentIds.has(s.id);
+            const isMyUnassigned = s.teacher_id === profile?.id && !allEnrolledStudentIds.has(s.id);
             if (!isInMyClass && !isMyUnassigned) return false;
         }
 
@@ -525,6 +561,11 @@ export default function StudentsPage() {
         alert('카톡 발송용 요약 문자가 복사되었습니다! 채팅창에 바로 붙여넣기(Ctrl+V) 하세요.');
     };
 
+    const allStudentsLabel =
+        profile?.role === 'academy_admin'
+            ? `${profile?.academy_name || '우리 학원'} 전체 학생 보는 중`
+            : '전체 학생 보는 중';
+
     return (
         <div className="space-y-5">
             {/* 상단 요약 + 필터 + 반별 엑셀 업로드 */}
@@ -545,7 +586,7 @@ export default function StudentsPage() {
                         {allFilteredSelected ? '전체 해제' : '전체 선택'}
                     </button>
 
-                    {profile?.role === 'admin' && (
+                    {isAdminRole && (
                         <button
                             type="button"
                             onClick={() => {
@@ -558,7 +599,7 @@ export default function StudentsPage() {
                                     : 'bg-blue-500/15 border-blue-500/40 text-blue-300'
                             }`}
                         >
-                            {showAllTeachers ? '전체 학생 보는 중' : '내 반 학생만 보기'}
+                            {showAllTeachers ? allStudentsLabel : '내 반 학생만 보기'}
                         </button>
                     )}
 

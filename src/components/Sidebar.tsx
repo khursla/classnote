@@ -1,6 +1,5 @@
 'use client';
 
-
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -19,6 +18,7 @@ import {
   PanelLeftOpen,
   Menu,
   X,
+  Building2,
 } from 'lucide-react';
 import ManualModal from './ManualModal';
 
@@ -46,13 +46,27 @@ export default function Sidebar() {
           { href: '/students', label: '학생 관리', icon: Users },
           { href: '/exams', label: '문제지 · 자동채점', icon: FileText },
           { href: '/dashboard', label: '대시보드', icon: LayoutDashboard },
-          ...(role === 'admin'
-            ? [{ href: '/admin', label: '관리자 · 계정관리', icon: ShieldCheck }]
+          ...(role === 'admin' || role === 'academy_admin'
+            ? [
+                {
+                  href: '/admin',
+                  label: role === 'admin' ? '관리자 · 계정관리' : '학원 · 강사관리',
+                  icon: ShieldCheck,
+                },
+              ]
             : []),
         ];
 
   const roleLabel =
-    role === 'admin' ? '최고 관리자' : role === 'teacher' ? '강사' : '학생 · 학부모';
+    role === 'admin'
+      ? '최고 관리자'
+      : role === 'academy_admin'
+      ? '학원 관리자'
+      : role === 'teacher'
+      ? profile?.academy_id
+        ? '소속 강사'
+        : '개인 강사'
+      : '학생 · 학부모';
 
   return (
     <>
@@ -164,19 +178,25 @@ export default function Sidebar() {
           {/* 하단 로그인 정보 & 로그아웃 */}
           {profile && (
             <div className="pt-4 border-t border-gray-800/80 space-y-3">
-              <div className="px-2">
+              <div className="px-2 space-y-1">
+                {profile.academy_name && (
+                  <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600/15 border border-blue-500/30 text-[10px] font-medium text-blue-300 max-w-full truncate">
+                    <Building2 size={10} className="shrink-0" />
+                    <span className="truncate">{profile.academy_name}</span>
+                  </div>
+                )}
                 <div className="text-sm font-semibold text-white truncate">
                   {profile.name || '사용자'}
                 </div>
-                <div className="text-[11px] text-blue-400 mt-0.5">{roleLabel}</div>
+                <div className="text-[11px] text-blue-400">{roleLabel}</div>
               </div>
               <button
-             type="button"
-             onClick={() => setIsManualOpen(true)}
-             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium bg-blue-600/15 border border-blue-500/30 text-blue-300 hover:bg-blue-600/25 hover:text-white transition"
-           >
-             <BookOpen size={15} /> 사용설명서
-           </button>
+                type="button"
+                onClick={() => setIsManualOpen(true)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium bg-blue-600/15 border border-blue-500/30 text-blue-300 hover:bg-blue-600/25 hover:text-white transition"
+              >
+                <BookOpen size={15} /> 사용설명서
+              </button>
               <button
                 onClick={signOut}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-gray-400 hover:text-rose-400 hover:bg-rose-950/30 transition"

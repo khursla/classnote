@@ -26,6 +26,7 @@ interface StudentRow {
   id: string;
   name: string;
   school?: string | null;
+  teacher_id?: string | null;
 }
 
 interface QuestionItem {
@@ -52,6 +53,20 @@ interface ResultRow {
   created_at: string;
 }
 
+function cleanAnswerText(raw: unknown): string {
+  const str = String(raw ?? '').trim();
+  if (!str) return '-';
+  const withoutPrefix = str.replace(/^(정답|답)\s*[:：]?\s*/i, '').trim();
+  const circleMap: Record<string, string> = {
+    '①': '1',
+    '②': '2',
+    '③': '3',
+    '④': '4',
+    '⑤': '5',
+  };
+  return withoutPrefix.replace(/[①②③④⑤]/g, (ch) => circleMap[ch] || ch) || '-';
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const { profile } = useAuth();
@@ -61,6 +76,7 @@ export default function DashboardPage() {
   const [exams, setExams] = useState<ExamRow[]>([]);
   const [results, setResults] = useState<ResultRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [onlyMine, setOnlyMine] = useState(false);
 
   // 하단 오답률 분석 대상 시험 ID
   const [selectedExamId, setSelectedExamId] = useState<string>('');
@@ -70,27 +86,68 @@ export default function DashboardPage() {
   const [modalExamId, setModalExamId] = useState<string | null>(null);
   const [selectedQuestionNum, setSelectedQuestionNum] = useState<number | null>(null);
 
+  const isAdminRole = profile?.role === 'admin' || profile?.role === 'academy_admin';
+
   useEffect(() => {
     const fetchDashboardData = async () => {
+      if (!profile?.id) return;
       setLoading(true);
 
       let clsQuery = supabase.from('classes').select('id, name');
+      let stuQuery = supabase.from('students').select('id, name, school, teacher_id');
       let exmQuery = supabase
         .from('exams')
         .select('id, title, class_id, questions, created_at')
         .order('created_at', { ascending: false });
 
-      if (profile?.role === 'teacher') {
+      if (profile.role === 'admin') {
+        if (onlyMine) {
+          clsQuery = clsQuery.eq('teacher_id', profile.id);
+          stuQuery = stuQuery.eq('teacher_id', profile.id);
+          exmQuery = exmQuery.eq('teacher_id', profile.id);
+        }
+      } else if (profile.role === 'academy_admin' && profile.academy_id && !onlyMine) {
+        // 학원 관리자: 본인 학원 소속 전체 데이터 통합 조회
+        const { data: members } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('academy_id', profile.academy_id);
+
+        const memberIds = Array.from(
+          new Set<string>([
+            profile.id,
+            ...((members || []).map((m: { id: string }) => m.id)),
+          ])
+        );
+        const scopeFilter = `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`;
+        clsQuery = clsQuery.or(scopeFilter);
+        stuQuery = stuQuery.or(scopeFilter);
+        exmQuery = exmQuery.or(scopeFilter);
+      } else if (profile.academy_id) {
+        // 학원 소속 강사 (또는 학원 관리자의 '내 담당만 보기')
+        const { data: members } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('academy_id', profile.academy_id);
+
+        const memberIds = Array.from(
+          new Set<string>([
+            profile.id,
+            ...((members || []).map((m: { id: string }) => m.id)),
+          ])
+        );
+        const scopeFilter = `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`;
         clsQuery = clsQuery.eq('teacher_id', profile.id);
+        exmQuery = exmQuery.eq('teacher_id', profile.id);
+        stuQuery = stuQuery.or(scopeFilter);
+      } else {
+        // 학원번호 없는 개인 강사: 본인 계정 데이터만 독립 조회
+        clsQuery = clsQuery.eq('teacher_id', profile.id);
+        stuQuery = stuQuery.eq('teacher_id', profile.id);
         exmQuery = exmQuery.eq('teacher_id', profile.id);
       }
 
-     let stuQuery = supabase.from('students').select('id, name, school');
-      if (profile?.role === 'teacher') {
-        stuQuery = stuQuery.eq('teacher_id', profile.id);
-      }
-
-      const [clsRes, stuRes, exmRes, resRes] = await Promise.all([
+      const [clsRes, stuRes, exmRes, resRes, csRes] = await Promise.all([
         clsQuery,
         stuQuery,
         exmQuery,
@@ -98,12 +155,25 @@ export default function DashboardPage() {
           .from('exam_results')
           .select('id, exam_id, student_id, score, wrong_numbers, created_at')
           .order('created_at', { ascending: false }),
+        supabase.from('class_students').select('class_id, student_id'),
       ]);
 
       const clsList = (clsRes.data || []) as ClassRow[];
-      const stuList = (stuRes.data || []) as StudentRow[];
+      let stuList = (stuRes.data || []) as StudentRow[];
       const exmList = (exmRes.data || []) as ExamRow[];
       const allResults = (resRes.data || []) as ResultRow[];
+      const allLinks = (csRes.data || []) as { class_id: string; student_id: string }[];
+
+      // 학원 소속 일반 강사는 본인 담당 반 수강생 + 본인이 직접 등록한 학생으로 범위 정제
+      if (profile.role === 'teacher' && profile.academy_id) {
+        const myClassIds = new Set(clsList.map((c) => c.id));
+        const myEnrolledIds = new Set(
+          allLinks.filter((l) => myClassIds.has(l.class_id)).map((l) => l.student_id)
+        );
+        stuList = stuList.filter(
+          (s) => s.teacher_id === profile.id || myEnrolledIds.has(s.id)
+        );
+      }
 
       const examIdSet = new Set(exmList.map((e) => e.id));
       const filteredResults = allResults.filter((r) => examIdSet.has(r.exam_id));
@@ -119,12 +189,13 @@ export default function DashboardPage() {
       );
       if (examWithResult) setSelectedExamId(examWithResult.id);
       else if (exmList.length > 0) setSelectedExamId(exmList[0].id);
+      else setSelectedExamId('');
 
       setLoading(false);
     };
 
     fetchDashboardData();
-  }, [profile]);
+  }, [profile, onlyMine]);
 
   const classMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -204,7 +275,7 @@ export default function DashboardPage() {
         return {
           num: q.num,
           unit: q.unit || '단원 미지정',
-          answer: q.answer || '-',
+          answer: cleanAnswerText(q.answer),
           score: q.score ?? null,
           wrongCount: wrongStudents.length,
           wrongStudents,
@@ -224,11 +295,31 @@ export default function DashboardPage() {
     return <div className="text-sm text-gray-400 p-8">대시보드 데이터를 불러오는 중...</div>;
   }
 
+  const allScopeLabel =
+    profile?.role === 'academy_admin'
+      ? `${profile?.academy_name || '우리 학원'} 전체 보는 중`
+      : '전체 강사 보는 중';
+
   return (
     <div className="space-y-6">
-      <p className="text-sm text-gray-400">
-        운영 중인 클래스와 최근 시험 채점·오답률 통계를 한눈에 확인합니다. 각 항목을 클릭하면 상세 내용을 볼 수 있습니다.
-      </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <p className="text-sm text-gray-400">
+          운영 중인 클래스와 최근 시험 채점·오답률 통계를 한눈에 확인합니다. 각 항목을 클릭하면 상세 내용을 볼 수 있습니다.
+        </p>
+        {isAdminRole && (
+          <button
+            type="button"
+            onClick={() => setOnlyMine((prev) => !prev)}
+            className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
+              !onlyMine
+                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                : 'bg-[#161922] border-gray-700 text-gray-300 hover:text-white'
+            }`}
+          >
+            {!onlyMine ? allScopeLabel : '내 담당만 보기'}
+          </button>
+        )}
+      </div>
 
       {/* 상단 요약 카드 4개 (클릭 가능) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
