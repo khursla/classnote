@@ -103,6 +103,7 @@ function getBubbleCenterMm(qNum: number, choice: number, colCount: number) {
   const xMm = layout.firstChoiceX + (choice - 1) * layout.choiceStepMm;
   return { xMm, yMm: layout.yMm };
 }
+
 // '정답: 4', '④', '1, 4' 등 다양한 형태의 정답에서 순수 번호만 추출
 function extractValidAnswers(rawAnswer: unknown): string[] {
   const str = String(rawAnswer ?? '').trim();
@@ -123,6 +124,7 @@ function extractValidAnswers(rawAnswer: unknown): string[] {
     .map((a) => a.trim())
     .filter(Boolean);
 }
+
 export default function OmrManager({
   exam,
   classNameLabel,
@@ -147,6 +149,16 @@ export default function OmrManager({
     .sort((a, b) => a.num - b.num);
   const maxMcqNum = mcqQuestions.length > 0 ? Math.max(...mcqQuestions.map((q) => q.num)) : 0;
   const colCount = getColumnCount(maxMcqNum);
+
+  // 문항 배점 합계가 100점 미만일 때 기본점수 자동 계산
+  const questionTotalScore = (exam.questions || []).reduce(
+    (sum, q) => sum + (Number(q.score) || 0),
+    0
+  );
+  const baseScore =
+    questionTotalScore > 0 && questionTotalScore < 100
+      ? Math.round((100 - questionTotalScore) * 10) / 10
+      : 0;
 
   // 1. A4 OMR 용지 인쇄 / PDF 저장 창 열기
   const handlePrintOmr = async () => {
@@ -677,9 +689,9 @@ export default function OmrManager({
     );
   };
 
-  // 예상 총점 계산
+  // 예상 총점 계산 (문항 배점 합계가 100점 미만인 경우 기본점수 자동 합산)
   const calcSheetScore = (sheet: ScannedSheet) => {
-    let total = 0;
+    let earnedScore = 0;
     const wrongNumbers: number[] = [];
     const answersMap: Record<string, string> = {};
 
@@ -687,8 +699,20 @@ export default function OmrManager({
       const studentAns = (sheet.mcqAnswers[q.num] || '').trim();
       answersMap[String(q.num)] = studentAns;
       const validAnswers = extractValidAnswers(q.answer);
-      if (studentAns && validAnswers.includes(studentAns)) {
-        total += Number(q.score || 0);
+      const normalizedStudent = studentAns
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .sort()
+        .join(',');
+      const normalizedTarget = [...validAnswers].sort().join(',');
+      const isRight =
+        studentAns !== '' &&
+        (validAnswers.includes(studentAns) ||
+          (validAnswers.length > 1 && normalizedStudent === normalizedTarget));
+
+      if (isRight) {
+        earnedScore += Number(q.score || 0);
       } else {
         wrongNumbers.push(q.num);
       }
@@ -698,14 +722,16 @@ export default function OmrManager({
       const raw = (sheet.subjectiveScores[sq.num] || '').trim();
       const earned = raw === '' ? 0 : Number(raw);
       answersMap[String(sq.num)] = raw;
-      total += isNaN(earned) ? 0 : earned;
+      earnedScore += isNaN(earned) ? 0 : earned;
       if (isNaN(earned) || earned < Number(sq.score || 0)) {
         wrongNumbers.push(sq.num);
       }
     }
 
+    const finalTotal = Math.round((earnedScore + baseScore) * 10) / 10;
+
     return {
-      total: Math.round(total * 10) / 10,
+      total: finalTotal,
       wrongNumbers: wrongNumbers.sort((a, b) => a - b),
       answersMap,
     };
@@ -985,10 +1011,17 @@ export default function OmrManager({
             </div>
 
             {/* 모달 하단 저장 버튼 */}
-            <div className="px-6 py-4 border-t border-gray-800 flex items-center justify-between bg-[#12151d]">
-              <span className="text-xs text-gray-400">
-                총 {sheets.length}장 판독됨 (학생 매칭 완료: {sheets.filter((s) => s.studentId).length}명)
-              </span>
+            <div className="px-6 py-4 border-t border-gray-800 flex flex-wrap items-center justify-between gap-2 bg-[#12151d]">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+                <span>
+                  총 {sheets.length}장 판독됨 (학생 매칭 완료: {sheets.filter((s) => s.studentId).length}명)
+                </span>
+                {baseScore > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-medium">
+                    기본점수 +{baseScore}점 자동 합산 (문항 배점 합계 {questionTotalScore}점)
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
