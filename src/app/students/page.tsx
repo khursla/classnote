@@ -20,6 +20,10 @@ import {
     FileCheck2,
     Link2,
     MessageSquare,
+    ArrowRightLeft,
+    ChevronDown,
+    ChevronUp,
+    Users,
 } from 'lucide-react';
 
 interface Student {
@@ -51,6 +55,16 @@ interface StudentExamResult {
         id: string;
         title: string;
     } | null;
+}
+
+interface ClassOption {
+    id: string;
+    name: string;
+    subject?: string;
+    grade?: string;
+    status?: string;
+    teacher_id?: string | null;
+    academy_id?: string | null;
 }
 
 const GRADE_ORDER = ['중1', '중2', '중3', '고1', '고2', '고3', '졸업'];
@@ -87,6 +101,7 @@ function toStoredGrade(displayGrade: string, createdAt?: string): string {
 export default function StudentsPage() {
     const { profile } = useAuth();
     const [students, setStudents] = useState<Student[]>([]);
+    const [teacherMap, setTeacherMap] = useState<Record<string, string>>({});
     const [search, setSearch] = useState('');
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [form, setForm] = useState({
@@ -96,6 +111,9 @@ export default function StudentsPage() {
         parent_phone: '',
         student_phone: '',
     });
+
+    // 펼쳐진 반 카드 ID ('ALL' | 'UNASSIGNED' | class_id | null)
+    const [expandedSection, setExpandedSection] = useState<string | null>(null);
 
     // 학생 정보 인라인 수정 상태
     const [editingId, setEditingId] = useState<string | null>(null);
@@ -114,12 +132,15 @@ export default function StudentsPage() {
     const [enrolledClasses, setEnrolledClasses] = useState<EnrolledClass[]>([]);
     const [examResults, setExamResults] = useState<StudentExamResult[]>([]);
 
+    // 개별 / 다중 전반 모달 상태
+    const [transferTargets, setTransferTargets] = useState<Student[]>([]);
+    const [transferFromClassId, setTransferFromClassId] = useState<string>('');
+    const [transferToClassId, setTransferToClassId] = useState<string>('');
+    const [transferring, setTransferring] = useState(false);
+
     const [showAllTeachers, setShowAllTeachers] = useState(false);
-    const [classList, setClassList] = useState<
-        { id: string; name: string; subject?: string; grade?: string; teacher_id?: string | null; academy_id?: string | null }[]
-    >([]);
+    const [classList, setClassList] = useState<ClassOption[]>([]);
     const [classLinks, setClassLinks] = useState<{ class_id: string; student_id: string }[]>([]);
-    const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
     const [uploadClassId, setUploadClassId] = useState<string>('');
 
     const isAdminRole = profile?.role === 'admin' || profile?.role === 'academy_admin';
@@ -127,42 +148,82 @@ export default function StudentsPage() {
     const fetchStudents = async () => {
         if (!profile?.id) return;
 
-        let studentQuery = supabase.from('students').select('*').order('name', { ascending: true });
         let classQuery = supabase
             .from('classes')
-            .select('id, name, subject, grade, teacher_id, academy_id')
+            .select('id, name, subject, grade, status, teacher_id, academy_id')
             .order('created_at', { ascending: false });
 
+        const nextTeacherMap: Record<string, string> = {};
+        if (profile.name) nextTeacherMap[profile.id] = profile.name;
+
         if (profile.role === 'admin') {
-            // 최고 관리자: 전체 조회
+            const { data: allProfiles } = await supabase.from('profiles').select('id, name');
+            (allProfiles || []).forEach((p: { id: string; name: string | null }) => {
+                if (p.name) nextTeacherMap[p.id] = p.name;
+            });
         } else if (profile.academy_id) {
-            // 학원 관리자 및 학원 소속 강사: 본인 학원 소속 데이터만 조회 (타 학원/개인 강사 분리)
             const { data: members } = await supabase
                 .from('profiles')
-                .select('id')
+                .select('id, name')
                 .eq('academy_id', profile.academy_id);
 
-            const memberIds = Array.from(
-                new Set<string>([
-                    profile.id,
-                    ...((members || []).map((m: { id: string }) => m.id)),
-                ])
+            const idSet = new Set<string>([profile.id]);
+            (members || []).forEach((m: { id: string; name: string | null }) => {
+                idSet.add(m.id);
+                if (m.name) nextTeacherMap[m.id] = m.name;
+            });
+            const memberIds = Array.from(idSet);
+            classQuery = classQuery.or(
+                `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`
             );
-            const scopeFilter = `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`;
-            studentQuery = studentQuery.or(scopeFilter);
-            classQuery = classQuery.or(scopeFilter);
         } else {
-            // 학원번호 없는 개인 강사: 본인 계정 데이터만 독립 조회
-            studentQuery = studentQuery.eq('teacher_id', profile.id);
             classQuery = classQuery.eq('teacher_id', profile.id);
         }
 
-        const [studentRes, classRes, linkRes] = await Promise.all([
-            studentQuery,
+        setTeacherMap(nextTeacherMap);
+
+        const [classRes, linkRes] = await Promise.all([
             classQuery,
             supabase.from('class_students').select('class_id, student_id'),
         ]);
 
+        const loadedClasses = (classRes.data || []) as ClassOption[];
+        const loadedLinks = (linkRes.data || []) as { class_id: string; student_id: string }[];
+
+        setClassList(loadedClasses);
+        setClassLinks(loadedLinks);
+
+        // 타 강사 학생 명단은 조회하지 않고 본인 담당 학생만 조회 (관리자 전체 보기 모드 제외)
+        let studentQuery = supabase.from('students').select('*').order('name', { ascending: true });
+
+        if (profile.role === 'admin' && showAllTeachers) {
+            // 최고 관리자 전체 보기
+        } else if (profile.role === 'academy_admin' && profile.academy_id && showAllTeachers) {
+            const memberIds = Object.keys(nextTeacherMap);
+            studentQuery = studentQuery.or(
+                `academy_id.eq.${profile.academy_id},teacher_id.in.(${memberIds.join(',')})`
+            );
+        } else {
+            const myClassIds = new Set(
+                loadedClasses.filter((c) => c.teacher_id === profile.id).map((c) => c.id)
+            );
+            const myEnrolledIds = Array.from(
+                new Set(
+                    loadedLinks
+                        .filter((l) => myClassIds.has(l.class_id))
+                        .map((l) => l.student_id)
+                )
+            );
+            if (myEnrolledIds.length > 0) {
+                studentQuery = studentQuery.or(
+                    `teacher_id.eq.${profile.id},id.in.(${myEnrolledIds.join(',')})`
+                );
+            } else {
+                studentQuery = studentQuery.eq('teacher_id', profile.id);
+            }
+        }
+
+        const studentRes = await studentQuery;
         if (!studentRes.error && studentRes.data) {
             const promotedStudents = (studentRes.data as Student[]).map((s) => ({
                 ...s,
@@ -170,17 +231,18 @@ export default function StudentsPage() {
             }));
             setStudents(promotedStudents);
         }
-        if (!classRes.error && classRes.data) {
-            setClassList(classRes.data);
-        }
-        if (!linkRes.error && linkRes.data) {
-            setClassLinks(linkRes.data);
-        }
     };
 
     useEffect(() => {
         if (profile) fetchStudents();
-    }, [profile]);
+    }, [profile, showAllTeachers]);
+
+    // 반 카드 펼치기 / 접기
+    const handleToggleSection = (sectionKey: string) => {
+        setSelectedIds([]);
+        setEditingId(null);
+        setExpandedSection((prev) => (prev === sectionKey ? null : sectionKey));
+    };
 
     // 학생 클릭 시 수강 클래스 + 시험 성적 불러오기
     const handleSelectStudent = async (student: Student) => {
@@ -216,6 +278,146 @@ export default function StudentsPage() {
         }
 
         setDetailLoading(false);
+    };
+
+    // 전반 모달 열기 (1명 또는 체크박스 다중 선택 — 타 강사 학생 없이 반 목록만 표시)
+    const openTransferModal = (targets: Student[], explicitFromClassId?: string) => {
+        if (targets.length === 0) return;
+
+        let defaultFromClassId = explicitFromClassId || '';
+        if (!defaultFromClassId) {
+            if (targets.length === 1) {
+                const stuClassIds = new Set(
+                    classLinks.filter((l) => l.student_id === targets[0].id).map((l) => l.class_id)
+                );
+                const matchedClasses = classList.filter(
+                    (c) => stuClassIds.has(c.id) && (showAllTeachers || c.teacher_id === profile?.id)
+                );
+                if (matchedClasses.length > 0) {
+                    defaultFromClassId =
+                        matchedClasses.find((c) => c.status !== '종강')?.id || matchedClasses[0].id;
+                }
+            } else if (
+                expandedSection &&
+                expandedSection !== 'ALL' &&
+                expandedSection !== 'UNASSIGNED'
+            ) {
+                defaultFromClassId = expandedSection;
+            }
+        }
+
+        const candidateTargets = classList.filter((c) => c.id !== defaultFromClassId);
+        const defaultToClassId =
+            candidateTargets.find((c) => c.status !== '종강')?.id ||
+            candidateTargets[0]?.id ||
+            '';
+
+        setTransferTargets(targets);
+        setTransferFromClassId(defaultFromClassId);
+        setTransferToClassId(defaultToClassId);
+    };
+
+    // 전반 실행
+    const handleConfirmTransfer = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (transferTargets.length === 0 || !transferToClassId) {
+            alert('이동할 반을 선택해 주세요.');
+            return;
+        }
+        if (transferFromClassId && transferFromClassId === transferToClassId) {
+            alert('기존 반과 다른 이동할 반을 선택해 주세요.');
+            return;
+        }
+
+        setTransferring(true);
+        try {
+            const targetIdSet = new Set(transferTargets.map((s) => s.id));
+            const alreadyInDest = new Set(
+                classLinks
+                    .filter((l) => l.class_id === transferToClassId && targetIdSet.has(l.student_id))
+                    .map((l) => l.student_id)
+            );
+
+            // 1. 이동할 반에 미등록된 학생만 일괄 추가
+            const toInsert = transferTargets
+                .filter((s) => !alreadyInDest.has(s.id))
+                .map((s) => ({
+                    class_id: transferToClassId,
+                    student_id: s.id,
+                }));
+
+            if (toInsert.length > 0) {
+                const { error: insertErr } = await supabase
+                    .from('class_students')
+                    .insert(toInsert);
+                if (insertErr) {
+                    alert('전반 등록 실패: ' + insertErr.message);
+                    return;
+                }
+            }
+
+            const destClass = classList.find((c) => c.id === transferToClassId);
+
+            // 2. 기존 반이 지정된 경우 기존 반에서 제외
+            if (transferFromClassId) {
+                const { error: deleteErr } = await supabase
+                    .from('class_students')
+                    .delete()
+                    .eq('class_id', transferFromClassId)
+                    .in(
+                        'student_id',
+                        transferTargets.map((s) => s.id)
+                    );
+
+                if (deleteErr) {
+                    alert('새 반 등록은 완료되었으나 기존 반 제외 중 오류가 발생했습니다: ' + deleteErr.message);
+                }
+
+                // 타 강사 반으로 완전 이동 시 담당 강사 소유권도 함께 이관
+                if (destClass?.teacher_id && destClass.teacher_id !== profile?.id) {
+                    await supabase
+                        .from('students')
+                        .update({ teacher_id: destClass.teacher_id })
+                        .in(
+                            'id',
+                            transferTargets.map((s) => s.id)
+                        );
+                }
+            }
+
+            const label =
+                transferTargets.length === 1
+                    ? `${transferTargets[0].name} 학생`
+                    : `${transferTargets.length}명의 학생`;
+
+            alert(`${label}이 [${destClass?.name || '선택한 반'}](으)로 전반되었습니다.`);
+
+            const movedToOtherTeacher =
+                Boolean(transferFromClassId) &&
+                Boolean(destClass?.teacher_id) &&
+                destClass?.teacher_id !== profile?.id &&
+                !showAllTeachers;
+
+            const reopenedStudent =
+                !movedToOtherTeacher &&
+                selectedStudent &&
+                transferTargets.some((s) => s.id === selectedStudent.id)
+                    ? selectedStudent
+                    : null;
+
+            if (movedToOtherTeacher) {
+                setSelectedStudent(null);
+            }
+
+            setTransferTargets([]);
+            setSelectedIds([]);
+            await fetchStudents();
+            if (reopenedStudent) {
+                await handleSelectStudent(reopenedStudent);
+            }
+        } finally {
+            setTransferring(false);
+        }
     };
 
     // 학생 수정 시작
@@ -268,25 +470,45 @@ export default function StudentsPage() {
         e.preventDefault();
         if (!form.name.trim()) return alert('이름을 입력해 주세요.');
 
-        const { error } = await supabase.from('students').insert([
-            {
-                name: form.name.trim(),
-                school: form.school.trim(),
-                grade: form.grade,
-                parent_phone: form.parent_phone.trim(),
-                student_phone: form.student_phone.trim(),
-                is_active: true,
-                teacher_id: profile?.id,
-                academy_id: profile?.academy_id || null,
-            },
-        ]);
+        const { data: insertedStudent, error } = await supabase
+            .from('students')
+            .insert([
+                {
+                    name: form.name.trim(),
+                    school: form.school.trim(),
+                    grade: form.grade,
+                    parent_phone: form.parent_phone.trim(),
+                    student_phone: form.student_phone.trim(),
+                    is_active: true,
+                    teacher_id: profile?.id,
+                    academy_id: profile?.academy_id || null,
+                },
+            ])
+            .select('id')
+            .single();
 
         if (error) {
             alert('추가 실패: ' + error.message);
-        } else {
-            setForm({ name: '', school: '', grade: '고1', parent_phone: '', student_phone: '' });
-            fetchStudents();
+            return;
         }
+
+        // 현재 특정 반 카드가 펼쳐져 있으면 해당 반에도 자동 등록
+        if (
+            insertedStudent?.id &&
+            expandedSection &&
+            expandedSection !== 'ALL' &&
+            expandedSection !== 'UNASSIGNED'
+        ) {
+            await supabase.from('class_students').insert([
+                {
+                    class_id: expandedSection,
+                    student_id: insertedStudent.id,
+                },
+            ]);
+        }
+
+        setForm({ name: '', school: '', grade: '고1', parent_phone: '', student_phone: '' });
+        fetchStudents();
     };
 
     const handleDeleteStudent = async (e: React.MouseEvent, id: string, name: string) => {
@@ -353,7 +575,6 @@ export default function StudentsPage() {
             return;
         }
 
-        // 같은 학원(또는 개인 계정) 내 기존 동일 학생 확인하여 중복 등록 방지
         const toInsert: typeof payload = [];
         const matchedStudentIds: string[] = [];
 
@@ -389,7 +610,6 @@ export default function StudentsPage() {
 
         const targetStudentIds = Array.from(new Set([...matchedStudentIds, ...insertedIds]));
 
-        // 반이 선택된 경우 해당 반(class_students)에 자동 배정
         if (uploadClassId && targetStudentIds.length > 0) {
             const alreadyEnrolled = new Set(
                 classLinks.filter((l) => l.class_id === uploadClassId).map((l) => l.student_id)
@@ -426,7 +646,6 @@ export default function StudentsPage() {
         e.target.value = '';
     };
 
-    // 현재 표시 범위의 반 목록 (기본: 내 반만 / 전체 보기 시: 소속 학원 또는 전체 반)
     const visibleClasses = showAllTeachers
         ? classList
         : classList.filter((c) => c.teacher_id === profile?.id);
@@ -437,56 +656,30 @@ export default function StudentsPage() {
     );
     const allEnrolledStudentIds = new Set(classLinks.map((l) => l.student_id));
 
-    const filteredStudents = students.filter((s) => {
-        // 1. 내 반 학생만 보기 필터 (반 미배정 신규 등록 학생 포함)
-        if (!showAllTeachers) {
-            const isInMyClass = visibleClassStudentIds.has(s.id);
-            const isMyUnassigned = s.teacher_id === profile?.id && !allEnrolledStudentIds.has(s.id);
-            if (!isInMyClass && !isMyUnassigned) return false;
-        }
-
-        // 2. 특정 반 선택 필터
-        if (selectedClassFilter !== 'all') {
-            const inSelectedClass = classLinks.some(
-                (l) => l.class_id === selectedClassFilter && l.student_id === s.id
-            );
-            if (!inSelectedClass) return false;
-        }
-
-        // 3. 검색어 필터
-        const q = search.trim().toLowerCase();
-        if (!q) return true;
-        return (
-            s.name?.toLowerCase().includes(q) ||
-            s.school?.toLowerCase().includes(q) ||
-            s.grade?.toLowerCase().includes(q) ||
-            s.parent_phone?.includes(q) ||
-            s.student_phone?.includes(q)
-        );
+    // 현재 범위에 속한 전체 학생 목록
+    const scopedStudents = students.filter((s) => {
+        if (showAllTeachers) return true;
+        const isInMyClass = visibleClassStudentIds.has(s.id);
+        const isMyUnassigned = s.teacher_id === profile?.id && !allEnrolledStudentIds.has(s.id);
+        return isInMyClass || isMyUnassigned;
     });
 
-    // 개별 / 전체 선택 토글
-    const allFilteredSelected =
-        filteredStudents.length > 0 &&
-        filteredStudents.every((s) => selectedIds.includes(s.id));
+    // 반 미배정 학생 목록
+    const unassignedStudents = scopedStudents.filter((s) => !visibleClassStudentIds.has(s.id));
 
-    const handleToggleSelectAll = () => {
-        if (allFilteredSelected) {
-            const filteredIdSet = new Set(filteredStudents.map((s) => s.id));
-            setSelectedIds((prev) => prev.filter((id) => !filteredIdSet.has(id)));
-        } else {
-            const merged = new Set([...selectedIds, ...filteredStudents.map((s) => s.id)]);
-            setSelectedIds(Array.from(merged));
-        }
-    };
+    // 검색어 일치 학생 목록
+    const searchQuery = search.trim().toLowerCase();
+    const searchMatchedStudents = searchQuery
+        ? scopedStudents.filter(
+              (s) =>
+                  s.name?.toLowerCase().includes(searchQuery) ||
+                  s.school?.toLowerCase().includes(searchQuery) ||
+                  s.grade?.toLowerCase().includes(searchQuery) ||
+                  s.parent_phone?.includes(searchQuery) ||
+                  s.student_phone?.includes(searchQuery)
+          )
+        : [];
 
-    const handleToggleSelectOne = (id: string) => {
-        setSelectedIds((prev) =>
-            prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-        );
-    };
-
-    // 엑셀 샘플 양식 다운로드 (수강생이 0명이어도 즉시 다운로드 가능)
     const handleExcelDownload = () => {
         const sampleData = [
             {
@@ -506,18 +699,17 @@ export default function StudentsPage() {
         ];
         const ws = XLSX.utils.json_to_sheet(sampleData);
         ws['!cols'] = [
-            { wch: 12 }, // 이름
-            { wch: 15 }, // 학교
-            { wch: 10 }, // 학년
-            { wch: 18 }, // 학부모 전화번호
-            { wch: 18 }, // 학생 전화번호
+            { wch: 12 },
+            { wch: 15 },
+            { wch: 10 },
+            { wch: 18 },
+            { wch: 18 },
         ];
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, '학생등록양식');
         XLSX.writeFile(wb, 'ClassNote_학생등록_샘플양식.xlsx');
     };
 
-    // 선택된 학생 성적 통계 계산
     const totalExams = examResults.length;
     const avgScore =
         totalExams > 0
@@ -566,32 +758,303 @@ export default function StudentsPage() {
             ? `${profile?.academy_name || '우리 학원'} 전체 학생 보는 중`
             : '전체 학생 보는 중';
 
+    const formatTransferClassLabel = (c: ClassOption) => {
+        const isOtherTeacher = c.teacher_id && c.teacher_id !== profile?.id;
+        const tName = isOtherTeacher ? teacherMap[c.teacher_id!] : '';
+        const suffix = tName ? ` · 담당: ${tName}` : '';
+        return `${c.name} (${c.subject || ''} · ${c.grade || ''}${suffix})`;
+    };
+
+    // 전반 모달용 반 목록 계산
+    const myClassesOnly = classList.filter(
+        (c) => showAllTeachers || c.teacher_id === profile?.id
+    );
+    const singleTargetEnrolledClasses =
+        transferTargets.length === 1
+            ? myClassesOnly.filter((c) =>
+                  classLinks.some(
+                      (l) => l.student_id === transferTargets[0].id && l.class_id === c.id
+                  )
+              )
+            : [];
+
+    const transferDestClasses = classList.filter((c) => c.id !== transferFromClassId);
+    const transferActiveClasses = transferDestClasses.filter((c) => c.status !== '종강');
+    const transferCompletedClasses = transferDestClasses.filter((c) => c.status === '종강');
+
+    const sortedVisibleClasses = [...visibleClasses].sort((a, b) => {
+        const aDone = a.status === '종강' ? 1 : 0;
+        const bDone = b.status === '종강' ? 1 : 0;
+        return aDone - bDone;
+    });
+
+    // 특정 학생 목록용 테이블 렌더러 (각 반 카드 내부 / 미배정 / 전체 공용)
+    const renderStudentTable = (list: Student[], contextClassId?: string) => {
+        const allListSelected =
+            list.length > 0 && list.every((s) => selectedIds.includes(s.id));
+
+        const handleToggleAllInList = () => {
+            if (allListSelected) {
+                const listIdSet = new Set(list.map((s) => s.id));
+                setSelectedIds((prev) => prev.filter((id) => !listIdSet.has(id)));
+            } else {
+                const merged = new Set([...selectedIds, ...list.map((s) => s.id)]);
+                setSelectedIds(Array.from(merged));
+            }
+        };
+
+        const selectedInThisList = list.filter((s) => selectedIds.includes(s.id));
+
+        return (
+            <div className="space-y-3">
+                {/* 테이블 상단 선택/전반 컨트롤 바 */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                        <span className="text-xs text-gray-400">
+                            수강생 <strong className="text-white">{list.length}</strong>명
+                        </span>
+                        <button
+                            type="button"
+                            onClick={handleToggleAllInList}
+                            disabled={list.length === 0}
+                            className="px-2.5 py-1 rounded-lg text-xs border bg-[#161922] border-gray-700 hover:border-gray-500 disabled:opacity-40 text-gray-200 transition"
+                        >
+                            {allListSelected ? '전체 해제' : '전체 선택'}
+                        </button>
+                    </div>
+
+                    {selectedInThisList.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setSelectedIds([])}
+                                className="px-2.5 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 transition"
+                            >
+                                선택 해제
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => openTransferModal(selectedInThisList, contextClassId)}
+                                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer"
+                            >
+                                <ArrowRightLeft size={13} /> 선택한 {selectedInThisList.length}명 일괄 전반
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleBulkDelete}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition cursor-pointer"
+                            >
+                                <Trash2 size={13} /> 일괄 삭제
+                            </button>
+                        </div>
+                    )}
+                </div>
+
+                <div className="bg-[#161922] border border-gray-800 rounded-xl overflow-hidden">
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                            <thead>
+                                <tr className="border-b border-gray-800 text-xs text-gray-400 bg-[#0f1117]/60">
+                                    <th className="py-3 px-4 w-10">
+                                        <input
+                                            type="checkbox"
+                                            checked={allListSelected}
+                                            onChange={handleToggleAllInList}
+                                            disabled={list.length === 0}
+                                            className="accent-blue-500 w-4 h-4 rounded cursor-pointer align-middle"
+                                            title="현재 목록 전체 선택"
+                                        />
+                                    </th>
+                                    <th className="py-3 px-4 font-medium">이름</th>
+                                    <th className="py-3 px-4 font-medium">학교</th>
+                                    <th className="py-3 px-4 font-medium">학년</th>
+                                    <th className="py-3 px-4 font-medium">학부모 전화번호</th>
+                                    <th className="py-3 px-4 font-medium">학생 전화번호</th>
+                                    <th className="py-3 px-4 font-medium text-right">관리</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-800/70 text-sm">
+                                {list.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={7} className="py-8 text-center text-gray-500 text-xs">
+                                            등록된 학생이 없습니다.
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    list.map((st) => {
+                                        const isEditing = editingId === st.id;
+                                        const isSelected = selectedIds.includes(st.id);
+
+                                        return (
+                                            <tr
+                                                key={st.id}
+                                                onClick={() => !isEditing && handleSelectStudent(st)}
+                                                className={`border-b border-gray-800/60 transition ${
+                                                    isEditing || isSelected
+                                                        ? 'bg-blue-500/10'
+                                                        : 'hover:bg-blue-500/10 cursor-pointer'
+                                                }`}
+                                            >
+                                                <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={isSelected}
+                                                        onChange={() =>
+                                                            setSelectedIds((prev) =>
+                                                                prev.includes(st.id)
+                                                                    ? prev.filter((item) => item !== st.id)
+                                                                    : [...prev, st.id]
+                                                            )
+                                                        }
+                                                        className="accent-blue-500 w-4 h-4 rounded cursor-pointer align-middle"
+                                                    />
+                                                </td>
+                                                {isEditing ? (
+                                                    <>
+                                                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+                                                            <input
+                                                                type="text"
+                                                                value={editForm.name}
+                                                                onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                                                                className="w-full bg-[#0f1117] border border-blue-500 rounded px-2 py-1 text-sm text-white"
+                                                            />
+                                                        </td>
+                                                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+                                                            <input
+                                                                type="text"
+                                                                value={editForm.school}
+                                                                onChange={(e) => setEditForm({ ...editForm, school: e.target.value })}
+                                                                className="w-full bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-sm text-white"
+                                                            />
+                                                        </td>
+                                                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+                                                            <select
+                                                                value={editForm.grade}
+                                                                onChange={(e) => setEditForm({ ...editForm, grade: e.target.value })}
+                                                                className="bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-sm text-white"
+                                                            >
+                                                                <option value="고1">고1</option>
+                                                                <option value="고2">고2</option>
+                                                                <option value="고3">고3</option>
+                                                                <option value="중1">중1</option>
+                                                                <option value="중2">중2</option>
+                                                                <option value="중3">중3</option>
+                                                                <option value="졸업">졸업</option>
+                                                            </select>
+                                                        </td>
+                                                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+                                                            <input
+                                                                type="text"
+                                                                value={editForm.parent_phone}
+                                                                onChange={(e) => setEditForm({ ...editForm, parent_phone: e.target.value })}
+                                                                className="w-full bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-sm text-white"
+                                                            />
+                                                        </td>
+                                                        <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+                                                            <input
+                                                                type="text"
+                                                                value={editForm.student_phone}
+                                                                onChange={(e) => setEditForm({ ...editForm, student_phone: e.target.value })}
+                                                                className="w-full bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-sm text-white"
+                                                            />
+                                                        </td>
+                                                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                                            <div className="inline-flex items-center gap-1.5">
+                                                                <button
+                                                                    onClick={(e) => handleSaveEdit(e, st.id)}
+                                                                    className="p-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white transition"
+                                                                    title="저장"
+                                                                >
+                                                                    <Check size={14} />
+                                                                </button>
+                                                                <button
+                                                                    onClick={handleCancelEdit}
+                                                                    className="p-1.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-200 transition"
+                                                                    title="취소"
+                                                                >
+                                                                    <X size={14} />
+                                                                </button>
+                                                            </div>
+                                                        </td>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <td className="py-3 px-4 font-semibold text-white">
+                                                            <span className="hover:text-blue-400 underline-offset-4 hover:underline">
+                                                                {st.name}
+                                                            </span>
+                                                        </td>
+                                                        <td className="py-3 px-4 text-gray-300">{st.school || '-'}</td>
+                                                        <td className="py-3 px-4 text-gray-300">{st.grade || '-'}</td>
+                                                        <td className="py-3 px-4 text-gray-300">{st.parent_phone || '-'}</td>
+                                                        <td className="py-3 px-4 text-gray-300">{st.student_phone || '-'}</td>
+                                                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                                                            <div className="inline-flex items-center gap-1.5">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        openTransferModal([st], contextClassId);
+                                                                    }}
+                                                                    className="px-2 py-1 rounded bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 text-xs flex items-center gap-1 transition"
+                                                                    title="다른 반으로 전반"
+                                                                >
+                                                                    <ArrowRightLeft size={12} /> 전반
+                                                                </button>
+                                                                <button
+                                                                    onClick={(e) => handleStartEdit(e, st)}
+                                                                    className="text-gray-400 hover:text-blue-400 p-1.5 transition"
+                                                                    title="학생 정보 수정"
+                                                                >
+                                                                    <Pencil size={15} />
+                                                                </button>
+                                                                <button
+                                                                    onClick={(e) => handleDeleteStudent(e, st.id, st.name)}
+                                                                    className="text-gray-400 hover:text-rose-400 p-1.5 transition"
+                                                                    title="학생 삭제"
+                                                                >
+                                                                    <Trash2 size={15} />
+                                                                </button>
+                                                            </div>
+                                                        </td>
+                                                    </>
+                                                )}
+                                            </tr>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        );
+    };
+
+    const expandedClassObj =
+        expandedSection && expandedSection !== 'ALL' && expandedSection !== 'UNASSIGNED'
+            ? visibleClasses.find((c) => c.id === expandedSection) || null
+            : null;
+
     return (
         <div className="space-y-5">
-            {/* 상단 요약 + 필터 + 반별 엑셀 업로드 */}
+            {/* 상단 요약 + 엑셀 업로드 */}
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                     <p className="text-sm text-gray-400">
-                        총 <span className="text-white font-semibold">{filteredStudents.length}</span>명의 수강생
+                        총 <span className="text-white font-semibold">{scopedStudents.length}</span>명의 수강생 · 반 카드를 클릭하면 학생 목록이 펼쳐집니다.
                     </p>
                     <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
                         연도별 자동 승급 적용
                     </span>
-                    <button
-                        type="button"
-                        onClick={handleToggleSelectAll}
-                        disabled={filteredStudents.length === 0}
-                        className="px-2.5 py-1 rounded-lg text-xs border bg-[#161922] border-gray-700 hover:border-gray-500 disabled:opacity-40 text-gray-200 transition"
-                    >
-                        {allFilteredSelected ? '전체 해제' : '전체 선택'}
-                    </button>
 
                     {isAdminRole && (
                         <button
                             type="button"
                             onClick={() => {
                                 setShowAllTeachers((prev) => !prev);
-                                setSelectedClassFilter('all');
+                                setExpandedSection(null);
+                                setSelectedIds([]);
                             }}
                             className={`px-2.5 py-1 rounded-lg text-xs border transition ${
                                 showAllTeachers
@@ -601,21 +1064,6 @@ export default function StudentsPage() {
                         >
                             {showAllTeachers ? allStudentsLabel : '내 반 학생만 보기'}
                         </button>
-                    )}
-
-                    {visibleClasses.length > 0 && (
-                        <select
-                            value={selectedClassFilter}
-                            onChange={(e) => setSelectedClassFilter(e.target.value)}
-                            className="bg-[#161922] border border-gray-700 rounded-lg px-2.5 py-1 text-xs text-gray-200"
-                        >
-                            <option value="all">{showAllTeachers ? '전체 반 보기' : '내 반 전체'}</option>
-                            {visibleClasses.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                    {c.name}
-                                </option>
-                            ))}
-                        </select>
                     )}
                 </div>
 
@@ -710,7 +1158,8 @@ export default function StudentsPage() {
                     type="submit"
                     className="flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg py-2 transition"
                 >
-                    <Plus size={16} /> 추가
+                    <Plus size={16} />
+                    {expandedClassObj ? `${expandedClassObj.name.slice(0, 8)}…에 추가` : '추가'}
                 </button>
             </form>
 
@@ -720,198 +1169,307 @@ export default function StudentsPage() {
                 <input
                     type="text"
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="이름, 학교, 학년, 전화번호 검색..."
+                    onChange={(e) => {
+                        setSearch(e.target.value);
+                        setSelectedIds([]);
+                    }}
+                    placeholder="전체 반에서 이름, 학교, 학년, 전화번호 바로 검색..."
                     className="w-full bg-[#161922] border border-gray-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
                 />
+                {search && (
+                    <button
+                        type="button"
+                        onClick={() => setSearch('')}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white"
+                    >
+                        <X size={15} />
+                    </button>
+                )}
             </div>
 
-            {/* 선택된 학생 일괄 삭제 바 */}
-            {selectedIds.length > 0 && (
-                <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-rose-200 font-medium">
-                        <span className="font-bold text-white">{selectedIds.length}명</span>의 학생이 선택되었습니다.
+            {/* 검색어가 입력된 경우 검색 결과 표 즉시 표시 */}
+            {searchQuery ? (
+                <div className="bg-[#0f1117]/70 border border-blue-500/30 rounded-xl p-4 sm:p-5 space-y-3">
+                    <div className="text-xs font-semibold text-blue-300">
+                        &lsquo;{search.trim()}&rsquo; 검색 결과 ({searchMatchedStudents.length}명)
                     </div>
-                    <div className="flex items-center gap-2">
-                        <button
-                            type="button"
-                            onClick={() => setSelectedIds([])}
-                            className="px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 transition"
+                    {renderStudentTable(searchMatchedStudents)}
+                </div>
+            ) : (
+                /* 큰 반 목록 카드 (클릭하면 해당 반 학생 목록이 펼쳐짐) */
+                <div className="space-y-3">
+                    {sortedVisibleClasses.map((cls) => {
+                        const isOpen = expandedSection === cls.id;
+                        const isCompleted = cls.status === '종강';
+                        const enrolledInThisClass = scopedStudents.filter((s) =>
+                            classLinks.some((l) => l.class_id === cls.id && l.student_id === s.id)
+                        );
+
+                        return (
+                            <div
+                                key={cls.id}
+                                className={`bg-[#161922] border rounded-xl overflow-hidden transition ${
+                                    isOpen
+                                        ? 'border-blue-500/60'
+                                        : isCompleted
+                                        ? 'border-gray-800/70 opacity-75 hover:opacity-100'
+                                        : 'border-gray-800'
+                                }`}
+                            >
+                                {/* 큰 반 카드 헤더 */}
+                                <div
+                                    onClick={() => handleToggleSection(cls.id)}
+                                    className="p-4 sm:p-5 flex items-center justify-between gap-3 cursor-pointer hover:bg-gray-800/30 transition"
+                                >
+                                    <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
+                                        <span
+                                            className={`text-sm sm:text-base font-bold break-keep ${
+                                                isCompleted ? 'text-gray-300' : 'text-white'
+                                            }`}
+                                        >
+                                            {cls.name}
+                                        </span>
+                                        <span
+                                            className={`text-xs px-2.5 py-0.5 rounded-full whitespace-nowrap ${
+                                                isCompleted
+                                                    ? 'bg-gray-700/80 text-gray-300 border border-gray-600/50'
+                                                    : 'bg-emerald-500/15 text-emerald-400'
+                                            }`}
+                                        >
+                                            {cls.status || '진행중'}
+                                        </span>
+                                        {cls.subject && (
+                                            <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300 whitespace-nowrap">
+                                                {cls.subject}
+                                            </span>
+                                        )}
+                                        {cls.grade && (
+                                            <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300 whitespace-nowrap">
+                                                {cls.grade}
+                                            </span>
+                                        )}
+                                        <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-300 font-medium whitespace-nowrap">
+                                            수강생 {enrolledInThisClass.length}명
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                        <span className="text-xs text-gray-400 hidden sm:inline">
+                                            {isOpen ? '접기' : '학생 목록 보기'}
+                                        </span>
+                                        {isOpen ? (
+                                            <ChevronUp size={18} className="text-blue-400" />
+                                        ) : (
+                                            <ChevronDown size={18} className="text-gray-400" />
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* 펼쳐진 수강생 목록 영역 */}
+                                {isOpen && (
+                                    <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5">
+                                        {renderStudentTable(enrolledInThisClass, cls.id)}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
+
+                    {/* 반 미배정 학생 카드 (미배정 학생이 있을 때 표시) */}
+                    {unassignedStudents.length > 0 && (
+                        <div
+                            className={`bg-[#161922] border rounded-xl overflow-hidden transition ${
+                                expandedSection === 'UNASSIGNED'
+                                    ? 'border-amber-500/60'
+                                    : 'border-amber-500/30'
+                            }`}
                         >
-                            선택 해제
-                        </button>
-                        <button
-                            type="button"
-                            onClick={handleBulkDelete}
-                            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition cursor-pointer"
+                            <div
+                                onClick={() => handleToggleSection('UNASSIGNED')}
+                                className="p-4 sm:p-5 flex items-center justify-between gap-3 cursor-pointer hover:bg-gray-800/30 transition"
+                            >
+                                <div className="flex flex-wrap items-center gap-2.5">
+                                    <span className="text-sm sm:text-base font-bold text-amber-200">
+                                        반 미배정 학생
+                                    </span>
+                                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 font-medium">
+                                        {unassignedStudents.length}명
+                                    </span>
+                                    <span className="text-xs text-gray-400">
+                                        아직 반에 배정되지 않은 학생입니다. 클릭 후 전반 버튼으로 반에 배정하세요.
+                                    </span>
+                                </div>
+                                {expandedSection === 'UNASSIGNED' ? (
+                                    <ChevronUp size={18} className="text-amber-400 shrink-0" />
+                                ) : (
+                                    <ChevronDown size={18} className="text-gray-400 shrink-0" />
+                                )}
+                            </div>
+                            {expandedSection === 'UNASSIGNED' && (
+                                <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5">
+                                    {renderStudentTable(unassignedStudents)}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* 전체 수강생 한눈에 보기 카드 */}
+                    <div
+                        className={`bg-[#161922] border rounded-xl overflow-hidden transition ${
+                            expandedSection === 'ALL' ? 'border-blue-500/60' : 'border-gray-800'
+                        }`}
+                    >
+                        <div
+                            onClick={() => handleToggleSection('ALL')}
+                            className="p-4 sm:p-5 flex items-center justify-between gap-3 cursor-pointer hover:bg-gray-800/30 transition"
                         >
-                            <Trash2 size={13} /> 선택한 {selectedIds.length}명 일괄 삭제
-                        </button>
+                            <div className="flex flex-wrap items-center gap-2.5">
+                                <Users size={17} className="text-blue-400" />
+                                <span className="text-sm sm:text-base font-bold text-white">
+                                    전체 수강생 목록 보기
+                                </span>
+                                <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300 font-medium">
+                                    총 {scopedStudents.length}명
+                                </span>
+                            </div>
+                            {expandedSection === 'ALL' ? (
+                                <ChevronUp size={18} className="text-blue-400 shrink-0" />
+                            ) : (
+                                <ChevronDown size={18} className="text-gray-400 shrink-0" />
+                            )}
+                        </div>
+                        {expandedSection === 'ALL' && (
+                            <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5">
+                                {renderStudentTable(scopedStudents)}
+                            </div>
+                        )}
                     </div>
                 </div>
             )}
 
-            {/* 학생 테이블 */}
-            <div className="bg-[#161922] border border-gray-800 rounded-xl overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                        <thead>
-                            <tr className="border-b border-gray-800 text-xs text-gray-400 bg-[#0f1117]/60">
-                                <th className="py-3.5 px-4 w-10">
-                                    <input
-                                        type="checkbox"
-                                        checked={allFilteredSelected}
-                                        onChange={handleToggleSelectAll}
-                                        disabled={filteredStudents.length === 0}
-                                        className="accent-blue-500 w-4 h-4 rounded cursor-pointer align-middle"
-                                        title="현재 목록 전체 선택"
-                                    />
-                                </th>
-                                <th className="py-3.5 px-4 font-medium">이름</th>
-                                <th className="py-3.5 px-4 font-medium">학교</th>
-                                <th className="py-3.5 px-4 font-medium">학년</th>
-                                <th className="py-3.5 px-4 font-medium">학부모 전화번호</th>
-                                <th className="py-3.5 px-4 font-medium">학생 전화번호</th>
-                                <th className="py-3.5 px-4 font-medium text-right">관리</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-800/70 text-sm">
-                            {filteredStudents.length === 0 ? (
-                                <tr>
-                                    <td colSpan={7} className="py-10 text-center text-gray-500 text-xs">
-                                        검색 결과가 없습니다.
-                                    </td>
-                                </tr>
-                            ) : (
-                                filteredStudents.map((st) => {
-                                    const isEditing = editingId === st.id;
-                                    const isSelected = selectedIds.includes(st.id);
+            {/* 개별 / 다중 전반 모달 (타 강사 학생 노출 없이 반 목록만 표시) */}
+            {transferTargets.length > 0 && (
+                <div
+                    onClick={() => setTransferTargets([])}
+                    className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4"
+                >
+                    <form
+                        onSubmit={handleConfirmTransfer}
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-md bg-[#161922] border border-gray-700 rounded-2xl p-6 space-y-5 shadow-2xl"
+                    >
+                        <div className="flex items-start justify-between">
+                            <div>
+                                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                                    <ArrowRightLeft size={18} className="text-blue-400" />
+                                    {transferTargets.length === 1
+                                        ? `${transferTargets[0].name} 학생 전반`
+                                        : `선택한 ${transferTargets.length}명 일괄 전반`}
+                                </h3>
+                                <p className="text-xs text-gray-400 mt-1">
+                                    {transferTargets.length === 1
+                                        ? `${transferTargets[0].school || '학교 미입력'} · ${transferTargets[0].grade || ''}`
+                                        : transferTargets.map((s) => s.name).join(', ')}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setTransferTargets([])}
+                                className="text-gray-400 hover:text-white p-1"
+                            >
+                                <X className="w-5 h-5" />
+                            </button>
+                        </div>
 
-                                    return (
-                                        <tr
-                                            key={st.id}
-                                            onClick={() => !isEditing && handleSelectStudent(st)}
-                                            className={`border-b border-gray-800/60 transition ${
-                                                isEditing || isSelected
-                                                    ? 'bg-blue-500/10'
-                                                    : 'hover:bg-blue-500/10 cursor-pointer'
-                                            }`}
-                                        >
-                                            <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={isSelected}
-                                                    onChange={() => handleToggleSelectOne(st.id)}
-                                                    className="accent-blue-500 w-4 h-4 rounded cursor-pointer align-middle"
-                                                />
-                                            </td>
-                                            {isEditing ? (
-                                                <>
-                                                    <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                                                        <input
-                                                            type="text"
-                                                            value={editForm.name}
-                                                            onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                                                            className="w-full bg-[#0f1117] border border-blue-500 rounded px-2 py-1 text-sm text-white"
-                                                        />
-                                                    </td>
-                                                    <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                                                        <input
-                                                            type="text"
-                                                            value={editForm.school}
-                                                            onChange={(e) => setEditForm({ ...editForm, school: e.target.value })}
-                                                            className="w-full bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-sm text-white"
-                                                        />
-                                                    </td>
-                                                    <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                                                        <select
-                                                            value={editForm.grade}
-                                                            onChange={(e) => setEditForm({ ...editForm, grade: e.target.value })}
-                                                            className="bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-sm text-white"
-                                                        >
-                                                            <option value="고1">고1</option>
-                                                            <option value="고2">고2</option>
-                                                            <option value="고3">고3</option>
-                                                            <option value="중1">중1</option>
-                                                            <option value="중2">중2</option>
-                                                            <option value="중3">중3</option>
-                                                            <option value="졸업">졸업</option>
-                                                        </select>
-                                                    </td>
-                                                    <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                                                        <input
-                                                            type="text"
-                                                            value={editForm.parent_phone}
-                                                            onChange={(e) => setEditForm({ ...editForm, parent_phone: e.target.value })}
-                                                            className="w-full bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-sm text-white"
-                                                        />
-                                                    </td>
-                                                    <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-                                                        <input
-                                                            type="text"
-                                                            value={editForm.student_phone}
-                                                            onChange={(e) => setEditForm({ ...editForm, student_phone: e.target.value })}
-                                                            className="w-full bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-sm text-white"
-                                                        />
-                                                    </td>
-                                                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                                                        <div className="inline-flex items-center gap-1.5">
-                                                            <button
-                                                                onClick={(e) => handleSaveEdit(e, st.id)}
-                                                                className="p-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white transition"
-                                                                title="저장"
-                                                            >
-                                                                <Check size={14} />
-                                                            </button>
-                                                            <button
-                                                                onClick={handleCancelEdit}
-                                                                className="p-1.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-200 transition"
-                                                                title="취소"
-                                                            >
-                                                                <X size={14} />
-                                                            </button>
-                                                        </div>
-                                                    </td>
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <td className="py-3.5 px-4 font-semibold text-white">
-                                                        <span className="hover:text-blue-400 underline-offset-4 hover:underline">
-                                                            {st.name}
-                                                        </span>
-                                                    </td>
-                                                    <td className="py-3.5 px-4 text-gray-300">{st.school || '-'}</td>
-                                                    <td className="py-3.5 px-4 text-gray-300">{st.grade || '-'}</td>
-                                                    <td className="py-3.5 px-4 text-gray-300">{st.parent_phone || '-'}</td>
-                                                    <td className="py-3.5 px-4 text-gray-300">{st.student_phone || '-'}</td>
-                                                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                                                        <div className="inline-flex items-center gap-1">
-                                                            <button
-                                                                onClick={(e) => handleStartEdit(e, st)}
-                                                                className="text-gray-400 hover:text-blue-400 p-1.5 transition"
-                                                                title="학생 정보 수정"
-                                                            >
-                                                                <Pencil size={15} />
-                                                            </button>
-                                                            <button
-                                                                onClick={(e) => handleDeleteStudent(e, st.id, st.name)}
-                                                                className="text-gray-400 hover:text-rose-400 p-1.5 transition"
-                                                                title="학생 삭제"
-                                                            >
-                                                                <Trash2 size={15} />
-                                                            </button>
-                                                        </div>
-                                                    </td>
-                                                </>
-                                            )}
-                                        </tr>
-                                    );
-                                })
-                            )}
-                        </tbody>
-                    </table>
+                        <div className="space-y-3.5">
+                            <div>
+                                <label className="block text-xs text-gray-400 mb-1.5">
+                                    제외할 기존 반 (이동 전 반)
+                                </label>
+                                <select
+                                    value={transferFromClassId}
+                                    onChange={(e) => {
+                                        const nextFrom = e.target.value;
+                                        setTransferFromClassId(nextFrom);
+                                        if (transferToClassId === nextFrom) {
+                                            const alt = classList.find((c) => c.id !== nextFrom);
+                                            setTransferToClassId(alt?.id || '');
+                                        }
+                                    }}
+                                    className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
+                                >
+                                    <option value="">기존 반 유지 (새 반에만 추가 배정)</option>
+                                    {(transferTargets.length === 1 && singleTargetEnrolledClasses.length > 0
+                                        ? singleTargetEnrolledClasses
+                                        : myClassesOnly
+                                    ).map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                            {c.name}에서 제외하고 이동
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs text-gray-400 mb-1.5">
+                                    이동할 반 선택 *
+                                </label>
+                                {transferDestClasses.length === 0 ? (
+                                    <div className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg p-3">
+                                        배정할 수 있는 클래스가 없습니다.
+                                    </div>
+                                ) : (
+                                    <select
+                                        value={transferToClassId}
+                                        onChange={(e) => setTransferToClassId(e.target.value)}
+                                        required
+                                        className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
+                                    >
+                                        {transferActiveClasses.length > 0 && (
+                                            <optgroup label="진행중인 클래스">
+                                                {transferActiveClasses.map((c) => (
+                                                    <option key={c.id} value={c.id}>
+                                                        {formatTransferClassLabel(c)}
+                                                    </option>
+                                                ))}
+                                            </optgroup>
+                                        )}
+                                        {transferCompletedClasses.length > 0 && (
+                                            <optgroup label="종강된 클래스">
+                                                {transferCompletedClasses.map((c) => (
+                                                    <option key={c.id} value={c.id}>
+                                                        [종강] {formatTransferClassLabel(c)}
+                                                    </option>
+                                                ))}
+                                            </optgroup>
+                                        )}
+                                    </select>
+                                )}
+                            </div>
+
+                            <p className="text-[11px] text-gray-500">
+                                ※ 기존 시험 성적 기록과 학부모 성적표 링크는 그대로 유지됩니다.
+                            </p>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setTransferTargets([])}
+                                className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs font-medium rounded-lg transition"
+                            >
+                                취소
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={transferring || transferDestClasses.length === 0}
+                                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition"
+                            >
+                                {transferring ? '전반 처리 중...' : '전반 확정'}
+                            </button>
+                        </div>
+                    </form>
                 </div>
-            </div>
+            )}
 
             {/* 학생 상세 정보 & 성적 모달 */}
             {selectedStudent && (
@@ -975,8 +1533,17 @@ export default function StudentsPage() {
                                 </div>
 
                                 <div className="bg-[#0f1117] border border-gray-800 rounded-xl p-4 space-y-2">
-                                    <div className="text-xs font-medium text-gray-400 flex items-center gap-1.5">
-                                        <BookOpen size={13} className="text-blue-400" /> 수강 중인 클래스
+                                    <div className="flex items-center justify-between">
+                                        <div className="text-xs font-medium text-gray-400 flex items-center gap-1.5">
+                                            <BookOpen size={13} className="text-blue-400" /> 수강 중인 클래스
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => openTransferModal([selectedStudent])}
+                                            className="text-[11px] px-2 py-0.5 rounded bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 flex items-center gap-1 transition"
+                                        >
+                                            <ArrowRightLeft size={11} /> 전반 · 반 배정
+                                        </button>
                                     </div>
                                     {detailLoading ? (
                                         <div className="text-xs text-gray-500">불러오는 중...</div>
