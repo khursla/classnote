@@ -103,7 +103,26 @@ function getBubbleCenterMm(qNum: number, choice: number, colCount: number) {
   const xMm = layout.firstChoiceX + (choice - 1) * layout.choiceStepMm;
   return { xMm, yMm: layout.yMm };
 }
+// '정답: 4', '④', '1, 4' 등 다양한 형태의 정답에서 순수 번호만 추출
+function extractValidAnswers(rawAnswer: unknown): string[] {
+  const str = String(rawAnswer ?? '').trim();
+  if (!str) return [];
 
+  const cleaned = str.replace(/^(정답|답)\s*[:：]?\s*/i, '').trim();
+  const circleMap: Record<string, string> = {
+    '①': '1',
+    '②': '2',
+    '③': '3',
+    '④': '4',
+    '⑤': '5',
+  };
+  const mapped = cleaned.replace(/[①②③④⑤]/g, (ch) => circleMap[ch] || ch);
+
+  return mapped
+    .split(',')
+    .map((a) => a.trim())
+    .filter(Boolean);
+}
 export default function OmrManager({
   exam,
   classNameLabel,
@@ -667,10 +686,7 @@ export default function OmrManager({
     for (const q of mcqQuestions) {
       const studentAns = (sheet.mcqAnswers[q.num] || '').trim();
       answersMap[String(q.num)] = studentAns;
-      const validAnswers = String(q.answer || '')
-        .split(',')
-        .map((a) => a.trim())
-        .filter(Boolean);
+      const validAnswers = extractValidAnswers(q.answer);
       if (studentAns && validAnswers.includes(studentAns)) {
         total += Number(q.score || 0);
       } else {
@@ -855,7 +871,9 @@ export default function OmrManager({
                         {mcqQuestions.map((q) => (
                           <th key={q.num} className="py-2.5 px-1 text-center min-w-[34px]">
                             {q.num}번
-                            <div className="text-[10px] text-emerald-400 font-normal">({q.answer})</div>
+                            <div className="text-[10px] text-emerald-400 font-normal">
+                              ({extractValidAnswers(q.answer).join(',') || q.answer})
+                            </div>
                           </th>
                         ))}
                         {subjQuestions.map((sq) => (
