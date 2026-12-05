@@ -15,10 +15,11 @@ import {
   Edit3,
   Upload,
   ExternalLink,
-  Share2, // ◀ 이 한 줄만 추가!
+  Share2,
 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import PdfQuestionCropper, { CroppedQuestionResult } from '@/components/PdfQuestionCropper';
+
 interface Question {
   num: number;
   type: 'mcq' | 'short';
@@ -57,6 +58,21 @@ interface ExamResult {
 interface ClassItem {
   id: string;
   name: string;
+}
+
+// '정답: 4', '④', '1, 4' 등에서 순수 정답 문자열만 추출
+function cleanAnswerText(raw: unknown): string {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  const withoutPrefix = str.replace(/^(정답|답)\s*[:：]?\s*/i, '').trim();
+  const circleMap: Record<string, string> = {
+    '①': '1',
+    '②': '2',
+    '③': '3',
+    '④': '4',
+    '⑤': '5',
+  };
+  return withoutPrefix.replace(/[①②③④⑤]/g, (ch) => circleMap[ch] || ch);
 }
 
 export default function ExamsPage() {
@@ -109,7 +125,7 @@ export default function ExamsPage() {
       .eq('teacher_id', profile.id)
       .order('created_at', { ascending: false });
 
-   const stuQuery = supabase
+    const stuQuery = supabase
       .from('students')
       .select('*')
       .order('name', { ascending: true });
@@ -188,7 +204,20 @@ export default function ExamsPage() {
     () => exams.find((e) => e.id === selectedExamId) || null,
     [exams, selectedExamId]
   );
-// 선택된 시험지가 연결된 클래스 목록 계산
+
+  // OmrManager에 전달할 정제된 시험지 객체
+  const cleanedSelectedExam = useMemo(() => {
+    if (!selectedExam) return null;
+    return {
+      ...selectedExam,
+      questions: (selectedExam.questions || []).map((q) => ({
+        ...q,
+        answer: cleanAnswerText(q.answer),
+      })),
+    };
+  }, [selectedExam]);
+
+  // 선택된 시험지가 연결된 클래스 목록 계산
   const linkedClasses = useMemo(() => {
     if (!selectedExam) return [];
     const linkedIds = new Set<string>();
@@ -312,7 +341,12 @@ export default function ExamsPage() {
     setExamTitle(selectedExam.title);
     setExamClassId(selectedExam.class_id || '');
     setQuestionCount(selectedExam.question_count);
-    setDraftQuestions(selectedExam.questions || []);
+    setDraftQuestions(
+      (selectedExam.questions || []).map((q) => ({
+        ...q,
+        answer: cleanAnswerText(q.answer),
+      }))
+    );
     setQuickAnswerStr('');
     setSelectedFile(null);
     setExistingFileUrl(selectedExam.file_url || null);
@@ -353,11 +387,16 @@ export default function ExamsPage() {
       finalFileUrl = urlData.publicUrl;
     }
 
+    const cleanedQuestions = draftQuestions.map((q) => ({
+      ...q,
+      answer: cleanAnswerText(q.answer),
+    }));
+
     const payload = {
       title: examTitle.trim(),
       class_id: examClassId || null,
-      question_count: draftQuestions.length,
-      questions: draftQuestions,
+      question_count: cleanedQuestions.length,
+      questions: cleanedQuestions,
       file_url: finalFileUrl,
       progress: examProgress.trim(),
       notice: examNotice.trim(),
@@ -393,9 +432,10 @@ export default function ExamsPage() {
     setSelectedExamId('');
     fetchBaseData();
   };
-// 정답 정규화 (예: "5, 1" -> "1,5")
+
+  // 정답 정규화 (예: "정답: 5, 1" -> "1,5")
   const normalizeAnswer = (ans: string) =>
-    ans
+    cleanAnswerText(ans)
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
@@ -404,7 +444,7 @@ export default function ExamsPage() {
 
   // 복수 정답 여부 확인 (정답에 콤마가 포함되어 있으면 복수 정답)
   const isMultiAnswer = (correctAns: string) =>
-    (correctAns || '').includes(',');
+    cleanAnswerText(correctAns).includes(',');
 
   // 객관식 보기 선택 처리 (단일 정답은 교체, 복수 정답은 추가/해제 토글)
   const toggleMcqOption = (prevVal: string, opt: string, correctAns: string) => {
@@ -431,14 +471,15 @@ export default function ExamsPage() {
     for (const q of selectedExam.questions) {
       totalScore += Number(q.score) || 0;
       const studentAns = (currentAnswers[String(q.num)] || '').trim();
-      const correctAns = (q.answer || '').trim();
-    if (studentAns && normalizeAnswer(studentAns) === normalizeAnswer(correctAns)) {
+      const correctAns = cleanAnswerText(q.answer || '');
+      if (studentAns && normalizeAnswer(studentAns) === normalizeAnswer(correctAns)) {
         score += Number(q.score) || 0;
       } else {
         wrongNumbers.push(q.num);
       }
     }
-const questionTotalScore = totalScore;
+
+    const questionTotalScore = totalScore;
     const baseScore =
       questionTotalScore > 0 && questionTotalScore < 100
         ? 100 - questionTotalScore
@@ -454,7 +495,8 @@ const questionTotalScore = totalScore;
       totalScore: finalTotalScore,
       baseScore,
       wrongNumbers,
-    };  }, [selectedExam, currentAnswers]);
+    };
+  }, [selectedExam, currentAnswers]);
 
   // 현재 학생 채점 결과 DB 저장 (Upsert)
   const handleSaveResult = async () => {
@@ -478,7 +520,8 @@ const questionTotalScore = totalScore;
       fetchResults(selectedExamId);
     }
   };
-// 시험지나 학생이 바뀌면 1번 문항으로 초기화
+
+  // 시험지나 학생이 바뀌면 1번 문항으로 초기화
   useEffect(() => {
     setActiveQIndex(0);
   }, [selectedExamId, selectedStudentId]);
@@ -498,11 +541,10 @@ const questionTotalScore = totalScore;
       if (!currentQ) return;
       const qKey = String(currentQ.num ?? activeQIndex + 1);
 
-      // 1~5 숫자키 입력 -> 답안 저장 후 다음 문항으로 자동 이동
       // 1~5 숫자키 입력 -> 답안 저장 후 (복수 정답은 정답 개수만큼 입력 시) 다음 문항으로 자동 이동
       if (['1', '2', '3', '4', '5'].includes(e.key)) {
         e.preventDefault();
-        const correctAns = currentQ.answer || '';
+        const correctAns = cleanAnswerText(currentQ.answer || '');
         const requiredCount = correctAns
           .split(',')
           .map((s) => s.trim())
@@ -657,7 +699,7 @@ const questionTotalScore = totalScore;
         )}
       </div>
 
-     {/* 연결 클래스 선택 */}
+      {/* 연결 클래스 선택 */}
       {selectedExam && (
         <div className="bg-[#161922] border border-gray-800 rounded-xl p-3.5 mb-4 flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-gray-400 mr-1">연결 클래스:</span>
@@ -687,7 +729,7 @@ const questionTotalScore = totalScore;
           )}
           <div className="ml-auto">
             <OmrManager
-              exam={selectedExam}
+              exam={cleanedSelectedExam}
               classNameLabel={
                 linkedClasses.find((c) => c.id === selectedClassId)?.name || ''
               }
@@ -805,7 +847,7 @@ const questionTotalScore = totalScore;
                   </div>
                 </div>
               </div>
-             <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={handleSaveResult}
                   disabled={saving}
@@ -815,33 +857,33 @@ const questionTotalScore = totalScore;
                 </button>
 
                 {(() => {
-            const savedRes = results.find((r) => r.student_id === selectedStudentId);
-            if (!savedRes?.id || !selectedStudentId) return null;
-            const reportUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/report/student/${selectedStudentId}`;
+                  const savedRes = results.find((r) => r.student_id === selectedStudentId);
+                  if (!savedRes?.id || !selectedStudentId) return null;
+                  const reportUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/report/student/${selectedStudentId}`;
 
-            return (
-              <>
-                <a
-                  href={`/report/student/${selectedStudentId}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="bg-[#161922] hover:bg-gray-800 border border-gray-700 text-gray-200 text-sm px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition"
-                >
-                  <ExternalLink size={15} /> 성적표 보기
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(reportUrl);
-                    alert('학부모 성적표 링크가 복사되었습니다! 카톡이나 문자에 붙여넣기 하세요.');
-                  }}
-                  className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition"
-                >
-                  <Share2 size={15} /> 성적표 링크 복사
-                </button>
-              </>
-            );
-          })()}
+                  return (
+                    <>
+                      <a
+                        href={`/report/student/${selectedStudentId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="bg-[#161922] hover:bg-gray-800 border border-gray-700 text-gray-200 text-sm px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition"
+                      >
+                        <ExternalLink size={15} /> 성적표 보기
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(reportUrl);
+                          alert('학부모 성적표 링크가 복사되었습니다! 카톡이나 문자에 붙여넣기 하세요.');
+                        }}
+                        className="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition"
+                      >
+                        <Share2 size={15} /> 성적표 링크 복사
+                      </button>
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
@@ -850,9 +892,10 @@ const questionTotalScore = totalScore;
               {selectedExam.questions.map((q, idx) => {
                 const isActive = idx === activeQIndex;
                 const val = currentAnswers[String(q.num)] || '';
+                const displayCorrectAns = cleanAnswerText(q.answer || '');
                 const isCorrect =
                   val.trim() !== '' &&
-                  normalizeAnswer(val) === normalizeAnswer(q.answer || '');
+                  normalizeAnswer(val) === normalizeAnswer(displayCorrectAns);
 
                 return (
                   <div
@@ -860,7 +903,7 @@ const questionTotalScore = totalScore;
                     onClick={() => setActiveQIndex(idx)}
                     className={`p-3.5 rounded-xl border transition ${
                       isActive ? 'ring-2 ring-blue-500 border-blue-500 ' : ''
-    }${
+                    }${
                       val === ''
                         ? 'bg-[#0f1117] border-gray-800'
                         : isCorrect
@@ -879,7 +922,7 @@ const questionTotalScore = totalScore;
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 text-xs">
-                        <span className="text-gray-500">정답: {q.answer}</span>
+                        <span className="text-gray-500">정답: {displayCorrectAns}</span>
                         {val !== '' &&
                           (isCorrect ? (
                             <CheckCircle2 size={15} className="text-emerald-400" />
@@ -891,39 +934,39 @@ const questionTotalScore = totalScore;
 
                     {q.type === 'mcq' ? (
                       <div className="flex gap-1.5">
-                       {['1', '2', '3', '4', '5'].map((opt) => {
-                  const selectedList = val
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean);
-                  const isSelected = selectedList.includes(opt);
+                        {['1', '2', '3', '4', '5'].map((opt) => {
+                          const selectedList = val
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          const isSelected = selectedList.includes(opt);
 
-                  return (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() =>
-                        setCurrentAnswers((prev) => ({
-                          ...prev,
-                          [String(q.num)]: toggleMcqOption(
-                            prev[String(q.num)] || '',
-                            opt,
-                            q.answer || ''
-                          ),
-                        }))
-                      }
-                      className={`flex-1 py-1.5 rounded-lg text-xs font-bold border transition ${
-                        isSelected
-                          ? isCorrect
-                            ? 'bg-emerald-600 border-emerald-500 text-white'
-                            : 'bg-rose-600 border-rose-500 text-white'
-                          : 'bg-[#161922] border-gray-700 text-gray-300 hover:border-gray-500'
-                      }`}
-                    >
-                      {opt}
-                    </button>
-                  );
-                })}
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() =>
+                                setCurrentAnswers((prev) => ({
+                                  ...prev,
+                                  [String(q.num)]: toggleMcqOption(
+                                    prev[String(q.num)] || '',
+                                    opt,
+                                    displayCorrectAns
+                                  ),
+                                }))
+                              }
+                              className={`flex-1 py-1.5 rounded-lg text-xs font-bold border transition ${
+                                isSelected
+                                  ? isCorrect
+                                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                                    : 'bg-rose-600 border-rose-500 text-white'
+                                  : 'bg-[#161922] border-gray-700 text-gray-300 hover:border-gray-500'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
                       </div>
                     ) : (
                       <input
@@ -992,14 +1035,14 @@ const questionTotalScore = totalScore;
                   />
                 </label>
                 {selectedFile && selectedFile.name.toLowerCase().endsWith('.pdf') && (
-  <button
-    type="button"
-    onClick={() => setShowCropper(true)}
-    className="mt-2 w-full py-2 px-3 bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/50 text-blue-300 rounded-lg text-xs font-semibold transition"
-  >
-    ✨ PDF 문항 자동 캡처 & 미주 정답 추출 열기
-  </button>
-)}
+                  <button
+                    type="button"
+                    onClick={() => setShowCropper(true)}
+                    className="mt-2 w-full py-2 px-3 bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/50 text-blue-300 rounded-lg text-xs font-semibold transition"
+                  >
+                    ✨ PDF 문항 자동 캡처 & 미주 정답 추출 열기
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3">
@@ -1012,7 +1055,7 @@ const questionTotalScore = totalScore;
                     placeholder="예: 26-2기말 주간T #3_분당"
                     className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white"
                   />
-                </div>               
+                </div>
               </div>
 
               {/* 문항 수 설정 */}
@@ -1039,57 +1082,58 @@ const questionTotalScore = totalScore;
                   ))}
                 </div>
                 <div className="flex items-center gap-2">
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="number"
-                  min={0}
-                  step={0.5}
-                  value={bulkScore}
-                  onChange={(e) => setBulkScore(e.target.value)}
-                  placeholder="배점"
-                  className="w-16 bg-[#161922] border border-gray-700 rounded-lg px-2 py-1 text-xs text-white text-center"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const val = Number(bulkScore);
-                    if (isNaN(val) || val < 0) return;
-                    setDraftQuestions((prev) =>
-                      prev.map((q) => ({ ...q, score: val }))
-                    );
-                  }}
-                  className="text-xs px-2.5 py-1 rounded bg-gray-700 hover:bg-gray-600 text-white transition"
-                >
-                  일괄 적용
-                </button>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={bulkScore}
+                      onChange={(e) => setBulkScore(e.target.value)}
+                      placeholder="배점"
+                      className="w-16 bg-[#161922] border border-gray-700 rounded-lg px-2 py-1 text-xs text-white text-center"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const val = Number(bulkScore);
+                        if (isNaN(val) || val < 0) return;
+                        setDraftQuestions((prev) =>
+                          prev.map((q) => ({ ...q, score: val }))
+                        );
+                      }}
+                      className="text-xs px-2.5 py-1 rounded bg-gray-700 hover:bg-gray-600 text-white transition"
+                    >
+                      일괄 적용
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDistribute100}
+                    className="text-xs px-2.5 py-1 rounded bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 transition"
+                  >
+                    100점 균등 배분
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={handleDistribute100}
-                className="text-xs px-2.5 py-1 rounded bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 transition"
-              >
-                100점 균등 배분
-              </button>
-            </div>
-              </div>
-{(() => {
-            const sum = draftQuestions.reduce(
-              (acc, q) => acc + (Number(q.score) || 0),
-              0
-            );
-            const base = sum > 0 && sum < 100 ? 100 - sum : 0;
-            return (
-              <div className="text-[11px] text-gray-400">
-                문항 배점 합계:{' '}
-                <span className="text-white font-semibold">{sum}점</span>
-                {base > 0 && (
-                  <span className="text-emerald-400 ml-2">
-                    (기본점수 +{base}점 자동 반영 → 만점 100점)
-                  </span>
-                )}
-              </div>
-            );
-          })()}
+
+              {(() => {
+                const sum = draftQuestions.reduce(
+                  (acc, q) => acc + (Number(q.score) || 0),
+                  0
+                );
+                const base = sum > 0 && sum < 100 ? 100 - sum : 0;
+                return (
+                  <div className="text-[11px] text-gray-400">
+                    문항 배점 합계:{' '}
+                    <span className="text-white font-semibold">{sum}점</span>
+                    {base > 0 && (
+                      <span className="text-emerald-400 ml-2">
+                        (기본점수 +{base}점 자동 반영 → 만점 100점)
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* 정답 빠른 일괄 입력 */}
               <div className="flex gap-2">
@@ -1188,30 +1232,31 @@ const questionTotalScore = totalScore;
           </form>
         </div>
       )}
+
       {showCropper && selectedFile && (
-  <PdfQuestionCropper
-    file={selectedFile}
-    onClose={() => setShowCropper(false)}
-    onComplete={(results: CroppedQuestionResult[]) => {
-      setQuestionCount(results.length);
-      setDraftQuestions((prev) =>
-        results.map((r) => {
-          const existing = prev.find((q) => q.num === r.num);
-          return {
-            num: r.num,
-            type: existing?.type || 'mcq',
-            answer: r.answer || existing?.answer || '',
-            score: existing?.score ?? 5,
-            unit: existing?.unit || '',
-            image_url: r.image_url,
-          };
-        })
-      );
-      setShowCropper(false);
-      alert(`${results.length}개 문항 이미지와 정답이 자동 적용되었습니다!`);
-    }}
-  />
-)}
+        <PdfQuestionCropper
+          file={selectedFile}
+          onClose={() => setShowCropper(false)}
+          onComplete={(results: CroppedQuestionResult[]) => {
+            setQuestionCount(results.length);
+            setDraftQuestions((prev) =>
+              results.map((r) => {
+                const existing = prev.find((q) => q.num === r.num);
+                return {
+                  num: r.num,
+                  type: existing?.type || 'mcq',
+                  answer: cleanAnswerText(r.answer) || existing?.answer || '',
+                  score: existing?.score ?? 5,
+                  unit: existing?.unit || '',
+                  image_url: r.image_url,
+                };
+              })
+            );
+            setShowCropper(false);
+            alert(`${results.length}개 문항 이미지와 정답이 자동 적용되었습니다!`);
+          }}
+        />
+      )}
     </div>
   );
 }
