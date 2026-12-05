@@ -104,7 +104,7 @@ export default function Home() {
   const [transferRemoveFromCurrent, setTransferRemoveFromCurrent] = useState(true);
   const [transferring, setTransferring] = useState(false);
 
-  // 펼쳐진 카드 ID (class_id | 'UNASSIGNED' | 'ALL' | null)
+  // 펼쳐진 카드 ID (class_id | 'UNASSIGNED' | null)
   const [expandedClassId, setExpandedClassId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'students' | 'sessions' | 'exams'>('students');
   const [detailLoading, setDetailLoading] = useState(false);
@@ -184,7 +184,7 @@ export default function Home() {
     // 타 강사 학생 명단은 조회하지 않고 본인 담당 학생만 조회 (관리자 전체 보기 제외)
     let stuQuery = supabase
       .from('students')
-      .select('id, name, school, grade, parent_phone, student_phone, memo, created_at, teacher_id')
+      .select('*')
       .order('name', { ascending: true });
 
     if (profile.role === 'admin' && showAllTeachers) {
@@ -240,7 +240,7 @@ export default function Home() {
 
     let allStuQuery = supabase
       .from('students')
-      .select('id, name, school, grade, parent_phone, student_phone, memo, created_at, teacher_id')
+      .select('*')
       .order('name', { ascending: true });
 
     let examQuery = supabase
@@ -264,7 +264,7 @@ export default function Home() {
       allStuQuery,
       supabase
         .from('class_students')
-        .select('student_id, students(id, name, school, grade, parent_phone, student_phone, memo, created_at, teacher_id)')
+        .select('student_id, students(*)')
         .eq('class_id', classId),
       supabase
         .from('class_sessions')
@@ -342,7 +342,7 @@ export default function Home() {
     setExpandedClassId(classId);
     setSelectedEnrolledIds([]);
 
-    if (classId === 'UNASSIGNED' || classId === 'ALL') {
+    if (classId === 'UNASSIGNED') {
       return;
     }
 
@@ -1587,7 +1587,7 @@ export default function Home() {
             );
           })}
 
-          {/* 반 미배정 학생 카드 (학생 관리 화면과 동일한 하단 구성) */}
+          {/* 반 미배정 학생 카드 */}
           {unassignedStudents.length > 0 && (
             <div
               className={`bg-[#161922] border rounded-xl overflow-hidden transition ${
@@ -1624,38 +1624,6 @@ export default function Home() {
               )}
             </div>
           )}
-
-          {/* 전체 수강생 목록 보기 카드 (학생 관리 화면과 동일한 하단 구성) */}
-          <div
-            className={`bg-[#161922] border rounded-xl overflow-hidden transition ${
-              expandedClassId === 'ALL' ? 'border-blue-500/60' : 'border-gray-800'
-            }`}
-          >
-            <div
-              onClick={() => handleToggleClass('ALL')}
-              className="p-4 sm:p-5 flex items-center justify-between gap-3 cursor-pointer hover:bg-gray-800/30 transition"
-            >
-              <div className="flex flex-wrap items-center gap-2.5">
-                <Users size={17} className="text-blue-400" />
-                <span className="text-sm sm:text-base font-bold text-white">
-                  전체 수강생 목록 보기
-                </span>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300 font-medium">
-                  총 {scopedStudents.length}명
-                </span>
-              </div>
-              {expandedClassId === 'ALL' ? (
-                <ChevronUp size={18} className="text-blue-400 shrink-0" />
-              ) : (
-                <ChevronDown size={18} className="text-gray-400 shrink-0" />
-              )}
-            </div>
-            {expandedClassId === 'ALL' && (
-              <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5">
-                {renderStudentTable(scopedStudents)}
-              </div>
-            )}
-          </div>
         </div>
       )}
 
