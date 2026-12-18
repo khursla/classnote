@@ -349,6 +349,8 @@ export default function Home() {
     setActiveTab('students');
     setSelectedStudentIds([]);
     setStudentSearch('');
+    setSessions([]);
+    setClassExams([]);
     fetchClassDetails(classId);
   };
 
@@ -798,6 +800,12 @@ export default function Home() {
     }
   };
 
+  // 현재 반의 수업 회차에 실제로 연결된 시험지만 필터링 (시험 정보 탭 표시용)
+  const linkedExamIdSet = new Set(
+    sessions.map((s) => s.exam_id).filter((id): id is string => Boolean(id))
+  );
+  const linkedClassExams = classExams.filter((ex) => linkedExamIdSet.has(ex.id));
+
   // 진행중 반이 위에 오고 종강 반이 아래에 오도록 정렬
   const sortedClasses = [...classes].sort((a, b) => {
     const aDone = a.status === '종강' ? 1 : 0;
@@ -1235,7 +1243,7 @@ export default function Home() {
                             : 'bg-[#161922] text-gray-400 hover:text-white'
                         }`}
                       >
-                        <FileText size={13} className="shrink-0" /> 시험 정보 ({classExams.length})
+                        <FileText size={13} className="shrink-0" /> 시험 정보 ({detailLoading ? '-' : linkedClassExams.length})
                       </button>
                     </div>
                     {detailLoading ? (
@@ -1535,46 +1543,68 @@ export default function Home() {
                           </div>
                         )}
 
-                        {/* 탭 3: 시험 정보 */}
+                        {/* 탭 3: 시험 정보 (수업 회차에 연결된 시험만 표시) */}
                         {activeTab === 'exams' && (
                           <div className="space-y-3">
-                            {classExams.length === 0 ? (
+                            {linkedClassExams.length === 0 ? (
                               <div className="text-xs text-gray-500 py-4 text-center">
-                                이 반에 등록된 시험이 없습니다.{' '}
-                                <Link href="/exams" className="text-blue-400 underline">
-                                  문제지 · 자동채점
-                                </Link>
-                                에서 시험을 등록해 주세요.
+                                수업 회차에 연결된 시험이 없습니다.{' '}
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab('sessions')}
+                                  className="text-blue-400 underline cursor-pointer"
+                                >
+                                  수업 회차
+                                </button>{' '}
+                                탭에서 회차를 생성하고 시험지를 연결해 주세요.
                               </div>
                             ) : (
                               <div className="space-y-2">
-                                {classExams.map((ex) => (
-                                  <div
-                                    key={ex.id}
-                                    className="bg-[#161922] border border-gray-800 rounded-lg px-4 py-3 flex items-center justify-between"
-                                  >
-                                    <div>
-                                      <div className="text-sm font-semibold text-white">{ex.title}</div>
-                                      <div className="text-xs text-gray-400 mt-0.5">
-                                        등록일: {new Date(ex.created_at).toLocaleDateString('ko-KR')}
-                                      </div>
-                                    </div>
-                                    <div className="flex items-center gap-4">
-                                      <div className="text-right">
-                                        <div className="text-xs text-gray-400">응시 {ex.resultCount}명</div>
-                                        <div className="text-sm font-bold text-blue-400">
-                                          {ex.avgScore !== null ? `평균 ${ex.avgScore}점` : '미채점'}
+                                {linkedClassExams.map((ex) => {
+                                  const linkedSessionNos = sessions
+                                    .filter((s) => s.exam_id === ex.id)
+                                    .map((s) => `${s.session_no}회차`);
+
+                                  return (
+                                    <div
+                                      key={ex.id}
+                                      className="bg-[#161922] border border-gray-800 rounded-lg px-4 py-3 flex items-center justify-between gap-3"
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          {linkedSessionNos.map((label) => (
+                                            <span
+                                              key={label}
+                                              className="text-[11px] font-bold text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded whitespace-nowrap"
+                                            >
+                                              {label}
+                                            </span>
+                                          ))}
+                                          <span className="text-sm font-semibold text-white">
+                                            {ex.title}
+                                          </span>
+                                        </div>
+                                        <div className="text-xs text-gray-400 mt-0.5">
+                                          등록일: {new Date(ex.created_at).toLocaleDateString('ko-KR')}
                                         </div>
                                       </div>
-                                      <Link
-                                        href="/exams"
-                                        className="text-xs px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition"
-                                      >
-                                        채점 이동
-                                      </Link>
+                                      <div className="flex items-center gap-4 shrink-0">
+                                        <div className="text-right">
+                                          <div className="text-xs text-gray-400">응시 {ex.resultCount}명</div>
+                                          <div className="text-sm font-bold text-blue-400">
+                                            {ex.avgScore !== null ? `평균 ${ex.avgScore}점` : '미채점'}
+                                          </div>
+                                        </div>
+                                        <Link
+                                          href="/exams"
+                                          className="text-xs px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition whitespace-nowrap"
+                                        >
+                                          채점 이동
+                                        </Link>
+                                      </div>
                                     </div>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
