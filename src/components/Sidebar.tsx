@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { useAuth } from './AuthProvider';
 import {
   BookOpen,
+  Archive,
   Users,
   FileText,
   LayoutDashboard,
@@ -43,6 +44,7 @@ export default function Sidebar() {
       ? [{ href: '/my-report', label: '내 누적 성적표', icon: Award }]
       : [
           { href: '/', label: '클래스 관리', icon: BookOpen },
+          { href: '/completed-classes', label: '종강 클래스', icon: Archive },
           { href: '/students', label: '학생 관리', icon: Users },
           { href: '/exams', label: '문제지 · 자동채점', icon: FileText },
           { href: '/dashboard', label: '대시보드', icon: LayoutDashboard },
