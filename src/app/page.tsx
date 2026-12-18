@@ -19,6 +19,8 @@ import {
   Search,
   Download,
   ArrowRightLeft,
+  ClipboardList,
+  Printer,
 } from 'lucide-react';
 
 interface ClassItem {
@@ -41,6 +43,8 @@ interface StudentItem {
   memo?: string;
   created_at?: string;
   teacher_id?: string | null;
+  textbook_issued?: boolean;
+  textbook_memo?: string;
 }
 
 interface SessionItem {
@@ -61,6 +65,46 @@ interface ExamSummary {
   avgScore: number | null;
 }
 
+type AttendanceStatus = 'present' | 'late' | 'absent' | 'makeup';
+
+const ATTENDANCE_CYCLE: (AttendanceStatus | null)[] = [
+  null,
+  'present',
+  'late',
+  'absent',
+  'makeup',
+];
+
+const ATTENDANCE_META: Record<
+  AttendanceStatus,
+  { symbol: string; label: string; badgeClass: string; printColor: string }
+> = {
+  present: {
+    symbol: '○',
+    label: '출석',
+    badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    printColor: '#047857',
+  },
+  late: {
+    symbol: '△',
+    label: '지각',
+    badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    printColor: '#b45309',
+  },
+  absent: {
+    symbol: '×',
+    label: '결석',
+    badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+    printColor: '#be123c',
+  },
+  makeup: {
+    symbol: '보',
+    label: '보강',
+    badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+    printColor: '#0369a1',
+  },
+};
+
 const GRADE_ORDER = ['중1', '중2', '중3', '고1', '고2', '고3', '졸업'];
 
 function getCurrentGrade(storedGrade: string, createdAt?: string): string {
@@ -76,6 +120,24 @@ function getCurrentGrade(storedGrade: string, createdAt?: string): string {
 
   const nextIdx = Math.min(idx + diff, GRADE_ORDER.length - 1);
   return GRADE_ORDER[nextIdx];
+}
+
+function formatShortDate(dateStr?: string): string {
+  if (!dateStr) return '';
+  const parts = dateStr.split('-');
+  if (parts.length === 3) {
+    return `${Number(parts[1])}/${Number(parts[2])}`;
+  }
+  return dateStr;
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export default function Home() {
@@ -106,7 +168,7 @@ export default function Home() {
 
   // 펼쳐진 카드 ID (class_id | 'UNASSIGNED' | null)
   const [expandedClassId, setExpandedClassId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'students' | 'sessions' | 'exams'>('students');
+  const [activeTab, setActiveTab] = useState<'students' | 'sessions' | 'exams' | 'attendance'>('students');
   const [detailLoading, setDetailLoading] = useState(false);
 
   const [allStudents, setAllStudents] = useState<StudentItem[]>([]);
@@ -122,6 +184,14 @@ export default function Home() {
   const [sessionMemo, setSessionMemo] = useState('');
   const [selectedSessionExamId, setSelectedSessionExamId] = useState<string>('');
   const [classExams, setClassExams] = useState<ExamSummary[]>([]);
+
+  // 출석부 상태
+  const [attendanceMap, setAttendanceMap] = useState<Record<string, Record<number, AttendanceStatus>>>({});
+  const [attendanceRounds, setAttendanceRounds] = useState<number>(8);
+  const [printBlank, setPrintBlank] = useState<boolean>(false);
+  const [printShowSchool, setPrintShowSchool] = useState<boolean>(true);
+  const [printShowPhone, setPrintShowPhone] = useState<boolean>(false);
+  const [printOrientation, setPrintOrientation] = useState<'landscape' | 'portrait'>('landscape');
 
   const isAdminRole = profile?.role === 'admin' || profile?.role === 'academy_admin';
 
@@ -260,11 +330,11 @@ export default function Home() {
       examQuery = examQuery.eq('teacher_id', profile.id);
     }
 
-    const [allStuRes, enrollRes, sessRes, examRes] = await Promise.all([
+    const [allStuRes, enrollRes, sessRes, examRes, attRes] = await Promise.all([
       allStuQuery,
       supabase
         .from('class_students')
-        .select('student_id, students(*)')
+        .select('student_id, textbook_issued, textbook_memo, students(*)')
         .eq('class_id', classId),
       supabase
         .from('class_sessions')
@@ -272,6 +342,10 @@ export default function Home() {
         .eq('class_id', classId)
         .order('session_no', { ascending: true }),
       examQuery,
+      supabase
+        .from('class_attendance')
+        .select('student_id, session_no, status')
+        .eq('class_id', classId),
     ]);
 
     if (allStuRes.data) {
@@ -282,14 +356,31 @@ export default function Home() {
       setAllStudents(mappedAll);
     }
 
-    if (enrollRes.data) {
-      const list = enrollRes.data
-        .map((row: any) => row.students)
-        .filter(Boolean)
-        .map((s: StudentItem) => ({
-          ...s,
-          grade: getCurrentGrade(s.grade, s.created_at),
-        })) as StudentItem[];
+    // textbook_issued / textbook_memo 컬럼 추가 전에도 기존 화면이 깨지지 않도록 폴백
+    let enrollRows: any[] = [];
+    if (enrollRes.error) {
+      const fallbackRes = await supabase
+        .from('class_students')
+        .select('student_id, students(*)')
+        .eq('class_id', classId);
+      enrollRows = fallbackRes.data || [];
+    } else {
+      enrollRows = enrollRes.data || [];
+    }
+
+    if (enrollRows.length > 0) {
+      const list = enrollRows
+        .map((row: any) => {
+          if (!row.students) return null;
+          const stu = row.students as StudentItem;
+          return {
+            ...stu,
+            grade: getCurrentGrade(stu.grade, stu.created_at),
+            textbook_issued: Boolean(row.textbook_issued),
+            textbook_memo: row.textbook_memo || '',
+          };
+        })
+        .filter(Boolean) as StudentItem[];
       setEnrolledStudents(list);
     } else {
       setEnrolledStudents([]);
@@ -298,10 +389,26 @@ export default function Home() {
     if (sessRes.data) {
       const sList = sessRes.data as SessionItem[];
       setSessions(sList);
-      setSessionNo(sList.length > 0 ? Math.max(...sList.map((s) => s.session_no)) + 1 : 1);
+      const maxNo = sList.length > 0 ? Math.max(...sList.map((s) => s.session_no)) : 0;
+      setSessionNo(maxNo + 1);
+      setAttendanceRounds(Math.max(8, maxNo));
     } else {
       setSessions([]);
       setSessionNo(1);
+      setAttendanceRounds(8);
+    }
+
+    if (!attRes.error && attRes.data) {
+      const nextMap: Record<string, Record<number, AttendanceStatus>> = {};
+      (attRes.data as { student_id: string; session_no: number; status: AttendanceStatus }[]).forEach(
+        (row) => {
+          if (!nextMap[row.student_id]) nextMap[row.student_id] = {};
+          nextMap[row.student_id][row.session_no] = row.status;
+        }
+      );
+      setAttendanceMap(nextMap);
+    } else {
+      setAttendanceMap({});
     }
 
     if (examRes.data && examRes.data.length > 0) {
@@ -351,6 +458,7 @@ export default function Home() {
     setStudentSearch('');
     setSessions([]);
     setClassExams([]);
+    setAttendanceMap({});
     fetchClassDetails(classId);
   };
 
@@ -648,6 +756,456 @@ export default function Home() {
   const [editSessionMemo, setEditSessionMemo] = useState('');
   const [editSessionExamId, setEditSessionExamId] = useState('');
 
+  // 교재불출 여부 개별 토글
+  const handleToggleTextbook = async (
+    classId: string,
+    studentId: string,
+    currentVal: boolean
+  ) => {
+    const nextVal = !currentVal;
+    setEnrolledStudents((prev) =>
+      prev.map((s) => (s.id === studentId ? { ...s, textbook_issued: nextVal } : s))
+    );
+
+    const { error } = await supabase
+      .from('class_students')
+      .update({ textbook_issued: nextVal })
+      .eq('class_id', classId)
+      .eq('student_id', studentId);
+
+    if (error) {
+      setEnrolledStudents((prev) =>
+        prev.map((s) => (s.id === studentId ? { ...s, textbook_issued: currentVal } : s))
+      );
+      alert(
+        '교재불출 저장 실패: ' +
+          error.message +
+          '\n(Supabase SQL Editor에서 textbook_issued 컬럼 추가 SQL을 먼저 실행해 주세요.)'
+      );
+    }
+  };
+
+  // 전체 수강생 교재불출 일괄 처리
+  const handleBulkIssueTextbook = async (classId: string, issued: boolean) => {
+    if (enrolledStudents.length === 0) return;
+    const msg = issued
+      ? `이 반 수강생 전체(${enrolledStudents.length}명)를 '교재 불출' 상태로 변경할까요?`
+      : `이 반 수강생 전체(${enrolledStudents.length}명)의 교재 불출 표시를 초기화할까요?`;
+    if (!confirm(msg)) return;
+
+    const prevSnapshot = enrolledStudents;
+    setEnrolledStudents((prev) => prev.map((s) => ({ ...s, textbook_issued: issued })));
+
+    const { error } = await supabase
+      .from('class_students')
+      .update({ textbook_issued: issued })
+      .eq('class_id', classId);
+
+    if (error) {
+      setEnrolledStudents(prevSnapshot);
+      alert(
+        '일괄 저장 실패: ' +
+          error.message +
+          '\n(Supabase SQL Editor에서 textbook_issued 컬럼 추가 SQL을 먼저 실행해 주세요.)'
+      );
+    }
+  };
+
+  // 교재 비고 저장 (입력 후 포커스 아웃 시 저장)
+  const handleUpdateTextbookMemo = async (
+    classId: string,
+    studentId: string,
+    nextMemo: string
+  ) => {
+    const trimmed = nextMemo.trim();
+    const target = enrolledStudents.find((s) => s.id === studentId);
+    const prevMemo = (target?.textbook_memo || '').trim();
+    if (trimmed === prevMemo) return;
+
+    setEnrolledStudents((prev) =>
+      prev.map((s) => (s.id === studentId ? { ...s, textbook_memo: trimmed } : s))
+    );
+
+    const { error } = await supabase
+      .from('class_students')
+      .update({ textbook_memo: trimmed || null })
+      .eq('class_id', classId)
+      .eq('student_id', studentId);
+
+    if (error) {
+      setEnrolledStudents((prev) =>
+        prev.map((s) => (s.id === studentId ? { ...s, textbook_memo: prevMemo } : s))
+      );
+      alert(
+        '비고 저장 실패: ' +
+          error.message +
+          '\n(Supabase SQL Editor에서 textbook_memo 컬럼 추가 SQL을 먼저 실행해 주세요.)'
+      );
+    }
+  };
+
+  // 회차별 출석 상태 순환 토글 (빈칸 -> 출석 -> 지각 -> 결석 -> 보강 -> 빈칸)
+  const handleCycleAttendance = async (
+    classId: string,
+    studentId: string,
+    targetSessionNo: number
+  ) => {
+    const currentStatus = attendanceMap[studentId]?.[targetSessionNo] || null;
+    const nextIdx = (ATTENDANCE_CYCLE.indexOf(currentStatus) + 1) % ATTENDANCE_CYCLE.length;
+    const nextStatus = ATTENDANCE_CYCLE[nextIdx];
+
+    // 낙관적 UI 업데이트
+    setAttendanceMap((prev) => {
+      const next = { ...prev };
+      const stuMap = { ...(next[studentId] || {}) };
+      if (nextStatus) {
+        stuMap[targetSessionNo] = nextStatus;
+      } else {
+        delete stuMap[targetSessionNo];
+      }
+      next[studentId] = stuMap;
+      return next;
+    });
+
+    let error: any = null;
+    if (nextStatus) {
+      const res = await supabase.from('class_attendance').upsert(
+        {
+          class_id: classId,
+          student_id: studentId,
+          session_no: targetSessionNo,
+          status: nextStatus,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'class_id,student_id,session_no' }
+      );
+      error = res.error;
+    } else {
+      const res = await supabase
+        .from('class_attendance')
+        .delete()
+        .eq('class_id', classId)
+        .eq('student_id', studentId)
+        .eq('session_no', targetSessionNo);
+      error = res.error;
+    }
+
+    if (error) {
+      // 실패 시 원복
+      setAttendanceMap((prev) => {
+        const next = { ...prev };
+        const stuMap = { ...(next[studentId] || {}) };
+        if (currentStatus) {
+          stuMap[targetSessionNo] = currentStatus;
+        } else {
+          delete stuMap[targetSessionNo];
+        }
+        next[studentId] = stuMap;
+        return next;
+      });
+      alert(
+        '출석 저장 실패: ' +
+          error.message +
+          '\n(Supabase SQL Editor에서 class_attendance 테이블 생성 SQL을 먼저 실행해 주세요.)'
+      );
+    }
+  };
+
+  // 출석부 A4 인쇄 / PDF 저장 미리보기 창 열기
+  const handlePrintAttendance = (cls: ClassItem) => {
+    const sortedList = [...enrolledStudents].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'ko')
+    );
+    const maxExistingSessionNo =
+      sessions.length > 0 ? Math.max(...sessions.map((s) => s.session_no)) : 0;
+    const effectiveRounds = Math.max(1, Math.min(30, attendanceRounds), maxExistingSessionNo);
+    const columns = Array.from({ length: effectiveRounds }, (_, i) => i + 1);
+    const sessionByNo = new Map(sessions.map((s) => [s.session_no, s]));
+    const teacherName = (cls.teacher_id && teacherMap[cls.teacher_id]) || profile?.name || '';
+    const todayStr = new Date().toLocaleDateString('ko-KR');
+    const issuedCount = sortedList.filter((s) => s.textbook_issued).length;
+
+    const roundHeadersHtml = columns
+      .map((no) => {
+        const sess = sessionByNo.get(no);
+        const shortDate = sess?.session_date ? formatShortDate(sess.session_date) : '';
+        return `<th class="round-col">${no}회${
+          shortDate ? `<div class="sub-date">${escapeHtml(shortDate)}</div>` : ''
+        }</th>`;
+      })
+      .join('');
+
+    const buildRowHtml = (st: StudentItem | null, idx: number) => {
+      const noCell = `<td class="center">${idx + 1}</td>`;
+      const nameCell = `<td class="name-col">${st ? escapeHtml(st.name) : ''}</td>`;
+      const schoolCell = printShowSchool
+        ? `<td class="center school-col">${st ? escapeHtml(st.school || '') : ''}</td>
+           <td class="center grade-col">${st ? escapeHtml(st.grade || '') : ''}</td>`
+        : '';
+      const phoneCell = printShowPhone
+        ? `<td class="center phone-col">${st ? escapeHtml(st.parent_phone || '') : ''}</td>`
+        : '';
+
+      let textbookCell = `<td class="center textbook-col"></td>`;
+      if (st) {
+        if (printBlank) {
+          textbookCell = `<td class="center textbook-col"><span class="box"></span></td>`;
+        } else {
+          textbookCell = st.textbook_issued
+            ? `<td class="center textbook-col issued">☑ 불출</td>`
+            : `<td class="center textbook-col unissued">□</td>`;
+        }
+      }
+
+      const roundCells = columns
+        .map((no) => {
+          if (!st || printBlank) {
+            return `<td class="center round-col"></td>`;
+          }
+          const status = attendanceMap[st.id]?.[no];
+          if (!status) return `<td class="center round-col"></td>`;
+          const meta = ATTENDANCE_META[status];
+          return `<td class="center round-col" style="color:${meta.printColor};font-weight:700;">${meta.symbol}</td>`;
+        })
+        .join('');
+
+      const memoCell = `<td class="memo-col">${
+        st && !printBlank ? escapeHtml(st.textbook_memo || '') : ''
+      }</td>`;
+
+      return `<tr>${noCell}${nameCell}${schoolCell}${phoneCell}${textbookCell}${roundCells}${memoCell}</tr>`;
+    };
+
+    const studentRowsHtml = sortedList.map((st, idx) => buildRowHtml(st, idx)).join('');
+    // 학기 중 신규 등록 학생 수기 기입용 여분 3줄
+    const spareRowsHtml = [0, 1, 2]
+      .map((offset) => buildRowHtml(null, sortedList.length + offset))
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(cls.name)} 출석부</title>
+  <style>
+    @page {
+      size: A4 ${printOrientation};
+      margin: 10mm;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+      color: #111;
+      background: #fff;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #ddd;
+    }
+    .toolbar button {
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      border-radius: 6px;
+      cursor: pointer;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #111;
+    }
+    .toolbar button.primary {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid #111;
+    }
+    .header h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 800;
+    }
+    .meta {
+      font-size: 12px;
+      color: #333;
+      text-align: right;
+      line-height: 1.5;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 11px;
+    }
+    th, td {
+      border: 1px solid #333;
+      padding: 5px 3px;
+      word-break: keep-all;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    th {
+      background: #f1f5f9;
+      font-weight: 700;
+      text-align: center;
+      height: 36px;
+    }
+    td {
+      height: 28px;
+    }
+    .center { text-align: center; }
+    .no-col { width: 28px; }
+    .name-col { width: 64px; font-weight: 700; text-align: center; }
+    .school-col { width: 64px; font-size: 10.5px; }
+    .grade-col { width: 34px; font-size: 10.5px; }
+    .phone-col { width: 92px; font-size: 10px; }
+    .textbook-col { width: 52px; font-size: 10.5px; }
+    .textbook-col.issued { color: #047857; font-weight: 700; }
+    .textbook-col.unissued { color: #64748b; }
+    .round-col { min-width: 28px; }
+    .memo-col { width: 90px; font-size: 10px; text-align: left; padding-left: 5px; }
+    .sub-date {
+      font-size: 9px;
+      font-weight: 400;
+      color: #475569;
+      margin-top: 1px;
+    }
+    .box {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border: 1px solid #333;
+      vertical-align: middle;
+    }
+    .footer {
+      margin-top: 10px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #333;
+    }
+    @media print {
+      body { padding: 0; }
+      .toolbar { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button class="primary" onclick="window.print()">인쇄 / PDF 저장</button>
+    <button onclick="window.close()">닫기</button>
+  </div>
+  <div class="header">
+    <div>
+      <h1>${escapeHtml(cls.name)} 출석부</h1>
+    </div>
+    <div class="meta">
+      과목: ${escapeHtml(cls.subject)} · 학년: ${escapeHtml(cls.grade)}${
+        teacherName ? ` · 담당: ${escapeHtml(teacherName)}` : ''
+      }<br />
+      수강생: ${sortedList.length}명${
+        printBlank ? '' : ` · 교재불출: ${issuedCount} / ${sortedList.length}명`
+      } · 출력일: ${escapeHtml(todayStr)}
+    </div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th class="no-col">No</th>
+        <th class="name-col">이름</th>
+        ${printShowSchool ? '<th class="school-col">학교</th><th class="grade-col">학년</th>' : ''}
+        ${printShowPhone ? '<th class="phone-col">학부모 연락처</th>' : ''}
+        <th class="textbook-col">교재<br/>불출</th>
+        ${roundHeadersHtml}
+        <th class="memo-col">비고</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${studentRowsHtml}
+      ${spareRowsHtml}
+    </tbody>
+  </table>
+  <div class="footer">
+    <div>범례: ○ 출석 &nbsp;/&nbsp; △ 지각 &nbsp;/&nbsp; × 결석 &nbsp;/&nbsp; 보 보강</div>
+    <div>ClassNote 출석부</div>
+  </div>
+</body>
+</html>`;
+
+    const printWin = window.open('', '_blank', 'width=1120,height=800');
+    if (!printWin) {
+      alert('팝업이 차단되었습니다. 브라우저 주소창에서 팝업을 허용해 주세요.');
+      return;
+    }
+    printWin.document.open();
+    printWin.document.write(html);
+    printWin.document.close();
+  };
+
+  // 출석부 엑셀 다운로드
+  const handleDownloadAttendanceExcel = (cls: ClassItem) => {
+    const sortedList = [...enrolledStudents].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'ko')
+    );
+    if (sortedList.length === 0) {
+      return alert('등록된 수강생이 없습니다.');
+    }
+
+    const maxExistingSessionNo =
+      sessions.length > 0 ? Math.max(...sessions.map((s) => s.session_no)) : 0;
+    const effectiveRounds = Math.max(1, Math.min(30, attendanceRounds), maxExistingSessionNo);
+    const columns = Array.from({ length: effectiveRounds }, (_, i) => i + 1);
+    const sessionByNo = new Map(sessions.map((s) => [s.session_no, s]));
+
+    const rows = sortedList.map((st, idx) => {
+      const row: Record<string, string | number> = {
+        No: idx + 1,
+        이름: st.name,
+      };
+      if (printShowSchool) {
+        row['학교'] = st.school || '';
+        row['학년'] = st.grade || '';
+      }
+      if (printShowPhone) {
+        row['학부모연락처'] = st.parent_phone || '';
+        row['학생연락처'] = st.student_phone || '';
+      }
+      row['교재불출'] = printBlank ? '' : st.textbook_issued ? '불출' : '미불출';
+
+      columns.forEach((no) => {
+        const sess = sessionByNo.get(no);
+        const header = sess?.session_date
+          ? `${no}회차(${formatShortDate(sess.session_date)})`
+          : `${no}회차`;
+        const status = attendanceMap[st.id]?.[no];
+        row[header] = printBlank || !status ? '' : ATTENDANCE_META[status].label;
+      });
+
+      row['비고'] = printBlank ? '' : st.textbook_memo || '';
+      return row;
+    });
+
+    const worksheet = XLSX.utils.json_to_sheet(rows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, '출석부');
+
+    const safeClassName = String(cls.name || '클래스').replace(/[\\/:*?"<>|]/g, '_');
+    XLSX.writeFile(workbook, `${safeClassName}_출석부.xlsx`);
+  };
+
   // 회차별 문자 발송용 성적표 엑셀 다운로드
   const handleDownloadSmsExcel = async (cls: any, session: any) => {
     if (!session?.exam_id) {
@@ -805,6 +1363,21 @@ export default function Home() {
     sessions.map((s) => s.exam_id).filter((id): id is string => Boolean(id))
   );
   const linkedClassExams = classExams.filter((ex) => linkedExamIdSet.has(ex.id));
+
+  // 출석부용 정렬 및 회차 계산
+  const sortedAttendanceStudents = [...enrolledStudents].sort((a, b) =>
+    (a.name || '').localeCompare(b.name || '', 'ko')
+  );
+  const maxExistingSessionNo =
+    sessions.length > 0 ? Math.max(...sessions.map((s) => s.session_no)) : 0;
+  const effectiveAttendanceRounds = Math.max(
+    1,
+    Math.min(30, attendanceRounds),
+    maxExistingSessionNo
+  );
+  const attendanceColumns = Array.from({ length: effectiveAttendanceRounds }, (_, i) => i + 1);
+  const sessionByNo = new Map(sessions.map((s) => [s.session_no, s]));
+  const textbookIssuedCount = sortedAttendanceStudents.filter((s) => s.textbook_issued).length;
 
   // 진행중 반이 위에 오고 종강 반이 아래에 오도록 정렬
   const sortedClasses = [...classes].sort((a, b) => {
@@ -1017,7 +1590,7 @@ export default function Home() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <p className="text-sm text-gray-400">
-          운영 중인 클래스를 등록하고 관리합니다. 반 카드를 클릭하면 수강생 목록과 회차·시험 정보를 확인할 수 있습니다.
+          운영 중인 클래스를 등록하고 관리합니다. 반 카드를 클릭하면 수강생 목록과 회차·시험·출석부를 확인할 수 있습니다.
         </p>
         <div className="flex items-center gap-2 shrink-0">
           {isAdminRole && (
@@ -1214,7 +1787,7 @@ export default function Home() {
                 {isOpen && (
                   <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5 space-y-4 sm:space-y-5">
                     {/* 탭 버튼 */}
-                    <div className="grid grid-cols-3 sm:flex gap-1.5 sm:gap-2 border-b border-gray-800 pb-3">
+                    <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5 sm:gap-2 border-b border-gray-800 pb-3">
                       <button
                         onClick={() => setActiveTab('students')}
                         className={`flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap transition ${
@@ -1244,6 +1817,16 @@ export default function Home() {
                         }`}
                       >
                         <FileText size={13} className="shrink-0" /> 시험 정보 ({detailLoading ? '-' : linkedClassExams.length})
+                      </button>
+                      <button
+                        onClick={() => setActiveTab('attendance')}
+                        className={`flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap transition ${
+                          activeTab === 'attendance'
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-[#161922] text-gray-400 hover:text-white'
+                        }`}
+                      >
+                        <ClipboardList size={13} className="shrink-0" /> 출석부 ({detailLoading ? '-' : enrolledStudents.length})
                       </button>
                     </div>
                     {detailLoading ? (
@@ -1607,6 +2190,302 @@ export default function Home() {
                                 })}
                               </div>
                             )}
+                          </div>
+                        )}
+
+                        {/* 탭 4: 출석부 (명단 · 교재불출 · 회차별 출석 · 인쇄/엑셀) */}
+                        {activeTab === 'attendance' && (
+                          <div className="space-y-4">
+                            {/* 상단 컨트롤 및 출력 옵션 */}
+                            <div className="bg-[#161922] border border-gray-800 rounded-xl p-3.5 sm:p-4 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="text-gray-400">
+                                    총원 <strong className="text-white">{sortedAttendanceStudents.length}명</strong>
+                                  </span>
+                                  <span className="text-gray-600">|</span>
+                                  <span className="text-emerald-300">
+                                    교재불출 <strong>{textbookIssuedCount}</strong> / {sortedAttendanceStudents.length}명
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleBulkIssueTextbook(cls.id, true)}
+                                    disabled={sortedAttendanceStudents.length === 0}
+                                    className="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[11px] font-medium disabled:opacity-40 transition"
+                                  >
+                                    전체 불출
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleBulkIssueTextbook(cls.id, false)}
+                                    disabled={sortedAttendanceStudents.length === 0}
+                                    className="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-[11px] disabled:opacity-40 transition"
+                                  >
+                                    불출 초기화
+                                  </button>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadAttendanceExcel(cls)}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-xs font-medium transition cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Download size={13} /> 엑셀 다운로드
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrintAttendance(cls)}
+                                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Printer size={13} /> 출석부 인쇄 (A4)
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2.5 border-t border-gray-800/80 text-xs text-gray-300">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-gray-400">회차 칸 수</span>
+                                  <input
+                                    type="number"
+                                    min={Math.max(1, maxExistingSessionNo)}
+                                    max={30}
+                                    value={effectiveAttendanceRounds}
+                                    onChange={(e) =>
+                                      setAttendanceRounds(
+                                        Math.max(1, Math.min(30, Number(e.target.value) || 1))
+                                      )
+                                    }
+                                    className="w-16 bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-xs text-white text-center focus:outline-none focus:border-blue-500"
+                                  />
+                                  <span className="text-gray-500">회</span>
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-gray-400">용지 방향</span>
+                                  <select
+                                    value={printOrientation}
+                                    onChange={(e) =>
+                                      setPrintOrientation(e.target.value as 'landscape' | 'portrait')
+                                    }
+                                    className="bg-[#0f1117] border border-gray-700 rounded px-2 py-1 text-xs text-gray-200 focus:outline-none focus:border-blue-500"
+                                  >
+                                    <option value="landscape">가로 (권장)</option>
+                                    <option value="portrait">세로</option>
+                                  </select>
+                                </div>
+
+                                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={printShowSchool}
+                                    onChange={(e) => setPrintShowSchool(e.target.checked)}
+                                    className="accent-blue-500 w-3.5 h-3.5"
+                                  />
+                                  <span>학교·학년 표시</span>
+                                </label>
+
+                                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={printShowPhone}
+                                    onChange={(e) => setPrintShowPhone(e.target.checked)}
+                                    className="accent-blue-500 w-3.5 h-3.5"
+                                  />
+                                  <span>학부모 연락처 포함</span>
+                                </label>
+
+                                <label className="flex items-center gap-1.5 cursor-pointer select-none text-amber-300">
+                                  <input
+                                    type="checkbox"
+                                    checked={printBlank}
+                                    onChange={(e) => setPrintBlank(e.target.checked)}
+                                    className="accent-amber-500 w-3.5 h-3.5"
+                                  />
+                                  <span>수기용 빈 칸으로 출력</span>
+                                </label>
+                              </div>
+                            </div>
+
+                            <div className="text-[11px] text-gray-400 flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
+                              <span>※ 회차 칸을 클릭할 때마다 상태가 변경·저장됩니다:</span>
+                              <span className="text-emerald-300 font-medium">○ 출석</span>
+                              <span className="text-amber-300 font-medium">△ 지각</span>
+                              <span className="text-rose-300 font-medium">× 결석</span>
+                              <span className="text-sky-300 font-medium">보 보강</span>
+                              <span className="text-gray-500">→ 빈칸</span>
+                            </div>
+
+                            {/* 출석부 테이블 */}
+                            <div className="bg-[#161922] border border-gray-800 rounded-xl overflow-hidden">
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse">
+                                  <thead>
+                                    <tr className="border-b border-gray-800 text-xs text-gray-400 bg-[#0f1117]/60">
+                                      <th className="py-2.5 px-2.5 text-center font-medium w-10 whitespace-nowrap">
+                                        No
+                                      </th>
+                                      <th className="py-2.5 px-3 font-medium whitespace-nowrap">
+                                        이름
+                                      </th>
+                                      {printShowSchool && (
+                                        <th className="py-2.5 px-2.5 font-medium whitespace-nowrap">
+                                          학교·학년
+                                        </th>
+                                      )}
+                                      {printShowPhone && (
+                                        <th className="py-2.5 px-2.5 font-medium whitespace-nowrap">
+                                          학부모 연락처
+                                        </th>
+                                      )}
+                                      <th className="py-2.5 px-2.5 text-center font-medium whitespace-nowrap">
+                                        교재불출
+                                      </th>
+                                      {attendanceColumns.map((no) => {
+                                        const sess = sessionByNo.get(no);
+                                        const shortDate = sess?.session_date
+                                          ? formatShortDate(sess.session_date)
+                                          : '';
+                                        return (
+                                          <th
+                                            key={no}
+                                            className="py-2 px-1.5 text-center font-medium min-w-[46px] whitespace-nowrap"
+                                            title={
+                                              sess?.topic
+                                                ? `${no}회차 (${sess.session_date || ''}) ${sess.topic}`
+                                                : `${no}회차`
+                                            }
+                                          >
+                                            <div>{no}회</div>
+                                            {shortDate && (
+                                              <div className="text-[10px] text-gray-500 font-normal">
+                                                {shortDate}
+                                              </div>
+                                            )}
+                                          </th>
+                                        );
+                                      })}
+                                      <th className="py-2.5 px-3 font-medium min-w-[120px] whitespace-nowrap">
+                                        비고 (교재 등)
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-gray-800/70 text-xs">
+                                    {sortedAttendanceStudents.length === 0 ? (
+                                      <tr>
+                                        <td
+                                          colSpan={
+                                            4 +
+                                            (printShowSchool ? 1 : 0) +
+                                            (printShowPhone ? 1 : 0) +
+                                            attendanceColumns.length
+                                          }
+                                          className="py-8 text-center text-gray-500"
+                                        >
+                                          등록된 수강생이 없습니다.
+                                        </td>
+                                      </tr>
+                                    ) : (
+                                      sortedAttendanceStudents.map((st, idx) => (
+                                        <tr
+                                          key={st.id}
+                                          className="hover:bg-gray-800/30 transition"
+                                        >
+                                          <td className="py-2 px-2.5 text-center text-gray-500">
+                                            {idx + 1}
+                                          </td>
+                                          <td className="py-2 px-3 font-semibold text-white whitespace-nowrap">
+                                            <button
+                                              type="button"
+                                              onClick={() => setSelectedStudent(st)}
+                                              className="hover:text-blue-400 underline-offset-4 hover:underline cursor-pointer"
+                                            >
+                                              {st.name}
+                                            </button>
+                                          </td>
+                                          {printShowSchool && (
+                                            <td className="py-2 px-2.5 text-gray-300 whitespace-nowrap">
+                                              {st.school || '-'} · {st.grade || '-'}
+                                            </td>
+                                          )}
+                                          {printShowPhone && (
+                                            <td className="py-2 px-2.5 text-gray-300 whitespace-nowrap">
+                                              {st.parent_phone || '-'}
+                                            </td>
+                                          )}
+                                          <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleToggleTextbook(
+                                                  cls.id,
+                                                  st.id,
+                                                  Boolean(st.textbook_issued)
+                                                )
+                                              }
+                                              className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
+                                                st.textbook_issued
+                                                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30'
+                                                  : 'bg-[#0f1117] border-gray-700 text-gray-400 hover:border-gray-500 hover:text-gray-200'
+                                              }`}
+                                            >
+                                              {st.textbook_issued ? '불출완료' : '미불출'}
+                                            </button>
+                                          </td>
+                                          {attendanceColumns.map((no) => {
+                                            const status = attendanceMap[st.id]?.[no];
+                                            const meta = status ? ATTENDANCE_META[status] : null;
+                                            return (
+                                              <td key={no} className="py-1.5 px-1 text-center">
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    handleCycleAttendance(cls.id, st.id, no)
+                                                  }
+                                                  className={`w-8 h-7 rounded-md border text-xs font-bold transition cursor-pointer ${
+                                                    meta
+                                                      ? meta.badgeClass
+                                                      : 'bg-[#0f1117] border-gray-800 text-gray-600 hover:border-gray-600'
+                                                  }`}
+                                                  title={
+                                                    meta
+                                                      ? `${no}회차: ${meta.label} (클릭하여 변경)`
+                                                      : `${no}회차: 미체크 (클릭하여 체크)`
+                                                  }
+                                                >
+                                                  {meta ? meta.symbol : '·'}
+                                                </button>
+                                              </td>
+                                            );
+                                          })}
+                                          <td className="py-1.5 px-2.5">
+                                            <input
+                                              key={`${cls.id}-${st.id}-${st.textbook_memo || ''}`}
+                                              type="text"
+                                              defaultValue={st.textbook_memo || ''}
+                                              onBlur={(e) =>
+                                                handleUpdateTextbookMemo(
+                                                  cls.id,
+                                                  st.id,
+                                                  e.target.value
+                                                )
+                                              }
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                  e.currentTarget.blur();
+                                                }
+                                              }}
+                                              placeholder="메모"
+                                              className="w-full min-w-[96px] bg-[#0f1117] border border-gray-800 focus:border-blue-500 rounded px-2 py-1 text-[11px] text-gray-200 placeholder:text-gray-600 focus:outline-none"
+                                            />
+                                          </td>
+                                        </tr>
+                                      ))
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
                           </div>
                         )}
                       </>
