@@ -21,6 +21,7 @@ import {
   ArrowRightLeft,
   ClipboardList,
   Printer,
+  Pencil,
 } from 'lucide-react';
 
 interface ClassItem {
@@ -106,6 +107,7 @@ const ATTENDANCE_META: Record<
 };
 
 const GRADE_ORDER = ['중1', '중2', '중3', '고1', '고2', '고3', '졸업'];
+const CLASS_GRADE_OPTIONS = ['고1', '고2', '고3', '중1', '중2', '중3'];
 
 function getCurrentGrade(storedGrade: string, createdAt?: string): string {
   if (!storedGrade) return '';
@@ -156,6 +158,13 @@ export default function Home() {
   const [copyFromClassId, setCopyFromClassId] = useState('');
   const [selectedStudent, setSelectedStudent] = useState<StudentItem | null>(null);
   const [showAddStudents, setShowAddStudents] = useState(false);
+
+  // 클래스 정보 수정 모달 상태
+  const [editingClass, setEditingClass] = useState<ClassItem | null>(null);
+  const [editClassName, setEditClassName] = useState('');
+  const [editClassSubject, setEditClassSubject] = useState('');
+  const [editClassGrade, setEditClassGrade] = useState('고1');
+  const [savingClassEdit, setSavingClassEdit] = useState(false);
 
   // 개별 / 다중 학생 전반 모달 상태
   const [transferTarget, setTransferTarget] = useState<{
@@ -517,6 +526,76 @@ export default function Home() {
     setSubject('');
     setCopyFromClassId('');
     fetchClasses();
+  };
+
+  // 클래스 정보 수정 모달 열기
+  const openEditClassModal = (e: React.MouseEvent, cls: ClassItem) => {
+    e.stopPropagation();
+    setEditingClass(cls);
+    setEditClassName(cls.name || '');
+    setEditClassSubject(cls.subject || '');
+    setEditClassGrade(cls.grade || '고1');
+  };
+
+  // 클래스명 · 과목 · 학년 수정 저장
+  const handleUpdateClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingClass) return;
+
+    const trimmedName = editClassName.trim();
+    const trimmedSubject = editClassSubject.trim();
+    if (!trimmedName) {
+      alert('클래스명을 입력해 주세요.');
+      return;
+    }
+    if (!trimmedSubject) {
+      alert('과목을 입력해 주세요.');
+      return;
+    }
+
+    if (
+      trimmedName === editingClass.name &&
+      trimmedSubject === editingClass.subject &&
+      editClassGrade === editingClass.grade
+    ) {
+      setEditingClass(null);
+      return;
+    }
+
+    setSavingClassEdit(true);
+    try {
+      const { error } = await supabase
+        .from('classes')
+        .update({
+          name: trimmedName,
+          subject: trimmedSubject,
+          grade: editClassGrade,
+        })
+        .eq('id', editingClass.id);
+
+      if (error) {
+        alert('클래스 수정 실패: ' + error.message);
+        return;
+      }
+
+      setClasses((prev) =>
+        prev.map((c) =>
+          c.id === editingClass.id
+            ? { ...c, name: trimmedName, subject: trimmedSubject, grade: editClassGrade }
+            : c
+        )
+      );
+      setAcademyAllClasses((prev) =>
+        prev.map((c) =>
+          c.id === editingClass.id
+            ? { ...c, name: trimmedName, subject: trimmedSubject, grade: editClassGrade }
+            : c
+        )
+      );
+      setEditingClass(null);
+    } finally {
+      setSavingClassEdit(false);
+    }
   };
 
   // 클래스 종강 / 진행 재개 상태 전환
@@ -906,7 +985,7 @@ export default function Home() {
       alert(
         '출석 저장 실패: ' +
           error.message +
-          '\n(Supabase SQL Editor에서 class_attendance 테이블 생성 SQL을 먼저 실행해 주세요.)'
+          '\n(Supabase SQL Editor에서 class_attendance 테이블 생성·권한 설정 SQL을 확인해 주세요.)'
       );
     }
   };
@@ -1650,12 +1729,11 @@ export default function Home() {
             onChange={(e) => setGrade(e.target.value)}
             className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
           >
-            <option value="고1">고1</option>
-            <option value="고2">고2</option>
-            <option value="고3">고3</option>
-            <option value="중1">중1</option>
-            <option value="중2">중2</option>
-            <option value="중3">중3</option>
+            {CLASS_GRADE_OPTIONS.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
           </select>
         </div>
         <div className="sm:col-span-2 lg:col-span-3">
@@ -1755,11 +1833,19 @@ export default function Home() {
                       수강생 {cardStudentCount}명
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                  <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => openEditClassModal(e, cls)}
+                      className="flex items-center gap-1 text-xs px-2 sm:px-2.5 py-1 rounded-lg border bg-gray-800/80 border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 font-medium transition whitespace-nowrap cursor-pointer"
+                      title="반명 · 과목 · 학년 수정"
+                    >
+                      <Pencil size={12} /> 수정
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => handleToggleClassStatus(e, cls)}
-                      className={`text-xs px-2.5 py-1 rounded-lg border font-medium transition whitespace-nowrap ${
+                      className={`text-xs px-2 sm:px-2.5 py-1 rounded-lg border font-medium transition whitespace-nowrap cursor-pointer ${
                         isCompleted
                           ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
                           : 'bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20'
@@ -1770,7 +1856,7 @@ export default function Home() {
                     </button>
                     <button
                       onClick={(e) => handleDeleteClass(e, cls.id)}
-                      className="text-gray-500 hover:text-rose-400 transition p-1"
+                      className="text-gray-500 hover:text-rose-400 transition p-1 cursor-pointer"
                       title="클래스 삭제"
                     >
                       <Trash2 size={16} />
@@ -2533,6 +2619,110 @@ export default function Home() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* 클래스명 · 과목 · 학년 수정 모달 */}
+      {editingClass && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => {
+            if (!savingClassEdit) setEditingClass(null);
+          }}
+        >
+          <form
+            onSubmit={handleUpdateClass}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#161922] border border-gray-700 rounded-2xl p-6 space-y-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  <Pencil size={18} className="text-blue-400" />
+                  클래스 정보 수정
+                </h3>
+                <p className="text-xs text-gray-400 mt-1">
+                  반명·과목·학년을 수정합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingClass(null)}
+                disabled={savingClassEdit}
+                className="text-gray-400 hover:text-white p-1 disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5">
+              <div>
+                <label className="block text-xs text-gray-400 mb-1.5">클래스명 *</label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={editClassName}
+                  onChange={(e) => setEditClassName(e.target.value)}
+                  required
+                  placeholder="예: 2027 겨울 예비고2 물리학_토5시"
+                  className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1.5">과목 *</label>
+                  <input
+                    type="text"
+                    value={editClassSubject}
+                    onChange={(e) => setEditClassSubject(e.target.value)}
+                    required
+                    placeholder="예: 물리학"
+                    className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1.5">학년</label>
+                  <select
+                    value={editClassGrade}
+                    onChange={(e) => setEditClassGrade(e.target.value)}
+                    className="w-full bg-[#0f1117] border border-gray-700 rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500"
+                  >
+                    {!CLASS_GRADE_OPTIONS.includes(editClassGrade) && editClassGrade && (
+                      <option value={editClassGrade}>{editClassGrade}</option>
+                    )}
+                    {CLASS_GRADE_OPTIONS.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-gray-500 leading-relaxed">
+                ※ 반명을 수정해도 기존 수강생·수업 회차·시험 성적·출석 기록과 학부모 성적표 링크는 그대로 유지됩니다.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingClass(null)}
+                disabled={savingClassEdit}
+                className="px-4 py-2 bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-gray-300 text-xs font-medium rounded-lg transition"
+              >
+                취소
+              </button>
+              <button
+                type="submit"
+                disabled={savingClassEdit}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition cursor-pointer"
+              >
+                {savingClassEdit ? '저장 중...' : '저장'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
