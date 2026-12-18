@@ -37,6 +37,7 @@ interface ExamResultRow {
   exams: {
     id: string;
     title: string;
+    class_id: string | null;
     questions: QuestionItem[] | null;
   } | null;
 }
@@ -78,47 +79,127 @@ export default function StudentPublicReportPage({
           .single(),
         supabase
           .from('class_students')
-          .select('class_id, classes(name)')
+          .select('class_id, classes(id, name, status)')
           .eq('student_id', studentId),
         supabase
           .from('exam_results')
-          .select('id, score, answers, wrong_numbers, created_at, exams(id, title, questions)')
+          .select('id, score, answers, wrong_numbers, created_at, exams(id, title, class_id, questions)')
           .eq('student_id', studentId)
           .order('created_at', { ascending: true }),
       ]);
 
       if (stuRes.data) setStudent(stuRes.data as StudentInfo);
-      if (clsRes.data) {
-        const names = clsRes.data
-          .map((row: any) => row.classes?.name)
-          .filter(Boolean);
-        setClasses(names);
 
-        const classIds = clsRes.data
-          .map((row: any) => row.class_id)
-          .filter(Boolean);
-        if (classIds.length > 0) {
-          const { data: sessData } = await supabase
-            .from('class_sessions')
-            .select('id, class_id, session_no, session_date, topic, memo, exam_id')
-            .in('class_id', classIds)
-            .order('session_date', { ascending: true })
-            .order('session_no', { ascending: true });
-          if (sessData) setSessions(sessData);
+      // 진행중 / 종강 클래스 분리
+      const clsRows = (clsRes.data || []) as any[];
+      const activeClassIds = new Set<string>();
+      const completedClassIds = new Set<string>();
+      const classStatusMap: Record<string, string | null> = {};
+      const activeClassNames: string[] = [];
+
+      clsRows.forEach((row) => {
+        const clsObj = Array.isArray(row.classes) ? row.classes[0] : row.classes;
+        const cid = row.class_id || clsObj?.id;
+        if (!cid || !clsObj) return;
+        const status = String(clsObj.status || '').trim();
+        classStatusMap[cid] = status || null;
+        if (status === '종강') {
+          completedClassIds.add(cid);
+        } else {
+          activeClassIds.add(cid);
+          if (clsObj.name) activeClassNames.push(clsObj.name);
         }
+      });
+      setClasses(activeClassNames);
+
+      // 수업 회차 조회 (안내는 진행중 반만 표시, 시험 필터링용으로 전체 회차 확인)
+      const allClassIds = Array.from(
+        new Set([...Array.from(activeClassIds), ...Array.from(completedClassIds)])
+      );
+      const activeSessionExamIds = new Set<string>();
+      const completedSessionExamIds = new Set<string>();
+
+      if (allClassIds.length > 0) {
+        const { data: sessData } = await supabase
+          .from('class_sessions')
+          .select('id, class_id, session_no, session_date, topic, memo, exam_id')
+          .in('class_id', allClassIds)
+          .order('session_date', { ascending: true })
+          .order('session_no', { ascending: true });
+
+        if (sessData) {
+          setSessions(sessData.filter((s: any) => activeClassIds.has(s.class_id)));
+
+          sessData.forEach((s: any) => {
+            if (!s.exam_id) return;
+            if (activeClassIds.has(s.class_id)) {
+              activeSessionExamIds.add(s.exam_id);
+            } else if (completedClassIds.has(s.class_id)) {
+              completedSessionExamIds.add(s.exam_id);
+            }
+          });
+        } else {
+          setSessions([]);
+        }
+      } else {
+        setSessions([]);
       }
+
       if (resRes.data) {
-        const list = resRes.data as unknown as ExamResultRow[];
-        setResults(list);
-        // 기본값: 가장 최근 시험이 있으면 최근 시험 선택
-        if (list.length > 0) {
-          setSelectedResultId(list[list.length - 1].id);
+        const rawResults = resRes.data as unknown as ExamResultRow[];
+
+        // 현재 수강 목록에 없는 클래스(예: 전반 이전 반)의 종강 여부도 추가 확인
+        const examClassIds = Array.from(
+          new Set(
+            rawResults
+              .map((r) => r.exams?.class_id)
+              .filter((cid): cid is string => Boolean(cid))
+          )
+        );
+        const missingClassIds = examClassIds.filter((cid) => !(cid in classStatusMap));
+        if (missingClassIds.length > 0) {
+          const { data: extraClasses } = await supabase
+            .from('classes')
+            .select('id, status')
+            .in('id', missingClassIds);
+          (extraClasses || []).forEach((c: { id: string; status: string | null }) => {
+            classStatusMap[c.id] = String(c.status || '').trim() || null;
+          });
         }
 
-        // 각 회차 시험의 전체 응시생 평균(당회차 평균) 조회
+        const visibleResults = rawResults.filter((r) => {
+          const examId = r.exams?.id;
+          const examClassId = r.exams?.class_id;
+
+          // 1순위: 진행중 수업 회차에 연결된 시험이면 표시
+          if (examId && activeSessionExamIds.has(examId)) return true;
+
+          // 2순위: 종강된 수업 회차에 연결된 시험이면 숨김
+          if (examId && completedSessionExamIds.has(examId)) return false;
+
+          // 3순위: 회차 미연결 시 시험 자체 소속 클래스가 종강이면 숨김
+          if (
+            examClassId &&
+            (completedClassIds.has(examClassId) || classStatusMap[examClassId] === '종강')
+          ) {
+            return false;
+          }
+
+          return true;
+        });
+
+        setResults(visibleResults);
+        // 기본값: 가장 최근 시험이 있으면 최근 시험 선택
+        if (visibleResults.length > 0) {
+          setSelectedResultId(visibleResults[visibleResults.length - 1].id);
+        } else {
+          setSelectedResultId('all');
+        }
+
+        // 노출되는 회차 시험의 전체 응시생 평균(당회차 평균) 조회
         const examIds = Array.from(
           new Set(
-            list
+            visibleResults
               .map((r) => r.exams?.id)
               .filter((id): id is string => Boolean(id))
           )
@@ -149,9 +230,18 @@ export default function StudentPublicReportPage({
               }
             });
             setExamAvgMap(nextAvgMap);
+          } else {
+            setExamAvgMap({});
           }
+        } else {
+          setExamAvgMap({});
         }
+      } else {
+        setResults([]);
+        setSelectedResultId('all');
+        setExamAvgMap({});
       }
+
       setLoading(false);
     };
 
@@ -269,15 +359,19 @@ export default function StudentPublicReportPage({
           </div>
           <div className="bg-[#161922] border border-gray-800 rounded-xl p-4">
             <div className="text-xs text-gray-400">최고 점수</div>
-            <div className="text-2xl font-bold text-emerald-400 mt-1">{maxScore}점</div>
+            <div className="text-2xl font-bold text-emerald-400 mt-1">
+              {totalExams > 0 ? `${maxScore}점` : '-'}
+            </div>
           </div>
           <div className="bg-[#161922] border border-gray-800 rounded-xl p-4">
             <div className="text-xs text-gray-400">최근 점수</div>
-            <div className="text-2xl font-bold text-amber-400 mt-1">{latestScore}점</div>
+            <div className="text-2xl font-bold text-amber-400 mt-1">
+              {totalExams > 0 ? `${latestScore}점` : '-'}
+            </div>
           </div>
         </div>
 
-        {/* 이번 주 진도사항 & 공지사항 */}
+        {/* 이번 주 진도사항 & 공지사항 (진행중 수업만 표시) */}
         {activeSession && (activeSession.topic || activeSession.memo) && (
           <div className="bg-[#161922] border border-gray-800 rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between text-xs text-gray-400">
@@ -428,7 +522,7 @@ export default function StudentPublicReportPage({
 
           {totalExams === 0 ? (
             <div className="text-center text-xs text-gray-500 py-8">
-              아직 채점된 시험 기록이 없습니다.
+              진행중인 수업의 채점된 시험 기록이 없습니다.
             </div>
           ) : selectedResultId === 'all' ? (
             /* 전체 회차 목록 */

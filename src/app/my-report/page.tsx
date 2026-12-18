@@ -13,6 +13,7 @@ interface ExamResultRow {
   exams: {
     id: string;
     title: string;
+    class_id: string | null;
     total_questions: number | null;
   } | null;
 }
@@ -33,31 +34,113 @@ export default function MyReportPage() {
       }
 
       setLoading(true);
-      const [{ data: stData }, { data: resData }] = await Promise.all([
+      const [{ data: stData }, { data: clsData }, { data: resData }] = await Promise.all([
         supabase
           .from('students')
           .select('name')
           .eq('id', profile.student_id)
           .single(),
         supabase
+          .from('class_students')
+          .select('class_id, classes(id, status)')
+          .eq('student_id', profile.student_id),
+        supabase
           .from('exam_results')
-          .select('id, score, wrong_numbers, created_at, exams(id, title, total_questions)')
+          .select('id, score, wrong_numbers, created_at, exams(id, title, class_id, total_questions)')
           .eq('student_id', profile.student_id)
           .order('created_at', { ascending: true }),
       ]);
 
       if (stData?.name) setStudentName(stData.name);
+
+      // 진행중 / 종강 클래스 분리
+      const clsRows = (clsData || []) as any[];
+      const activeClassIds = new Set<string>();
+      const completedClassIds = new Set<string>();
+      const classStatusMap: Record<string, string | null> = {};
+
+      clsRows.forEach((row) => {
+        const clsObj = Array.isArray(row.classes) ? row.classes[0] : row.classes;
+        const cid = row.class_id || clsObj?.id;
+        if (!cid || !clsObj) return;
+        const status = String(clsObj.status || '').trim();
+        classStatusMap[cid] = status || null;
+        if (status === '종강') {
+          completedClassIds.add(cid);
+        } else {
+          activeClassIds.add(cid);
+        }
+      });
+
+      const allClassIds = Array.from(
+        new Set([...Array.from(activeClassIds), ...Array.from(completedClassIds)])
+      );
+      const activeSessionExamIds = new Set<string>();
+      const completedSessionExamIds = new Set<string>();
+
+      if (allClassIds.length > 0) {
+        const { data: sessData } = await supabase
+          .from('class_sessions')
+          .select('class_id, exam_id')
+          .in('class_id', allClassIds);
+
+        (sessData || []).forEach((s: any) => {
+          if (!s.exam_id) return;
+          if (activeClassIds.has(s.class_id)) {
+            activeSessionExamIds.add(s.exam_id);
+          } else if (completedClassIds.has(s.class_id)) {
+            completedSessionExamIds.add(s.exam_id);
+          }
+        });
+      }
+
       if (resData) {
-        const list = resData as unknown as ExamResultRow[];
-        setResults(list);
-        if (list.length > 0) {
-          setSelectedResultId(list[list.length - 1].id);
+        const rawResults = resData as unknown as ExamResultRow[];
+
+        const examClassIds = Array.from(
+          new Set(
+            rawResults
+              .map((r) => r.exams?.class_id)
+              .filter((cid): cid is string => Boolean(cid))
+          )
+        );
+        const missingClassIds = examClassIds.filter((cid) => !(cid in classStatusMap));
+        if (missingClassIds.length > 0) {
+          const { data: extraClasses } = await supabase
+            .from('classes')
+            .select('id, status')
+            .in('id', missingClassIds);
+          (extraClasses || []).forEach((c: { id: string; status: string | null }) => {
+            classStatusMap[c.id] = String(c.status || '').trim() || null;
+          });
         }
 
-        // 각 회차 시험의 전체 응시생 평균(당회차 평균) 조회
+        const visibleResults = rawResults.filter((r) => {
+          const examId = r.exams?.id;
+          const examClassId = r.exams?.class_id;
+
+          if (examId && activeSessionExamIds.has(examId)) return true;
+          if (examId && completedSessionExamIds.has(examId)) return false;
+          if (
+            examClassId &&
+            (completedClassIds.has(examClassId) || classStatusMap[examClassId] === '종강')
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        setResults(visibleResults);
+        if (visibleResults.length > 0) {
+          setSelectedResultId(visibleResults[visibleResults.length - 1].id);
+        } else {
+          setSelectedResultId('all');
+        }
+
+        // 노출되는 회차 시험의 전체 응시생 평균(당회차 평균) 조회
         const examIds = Array.from(
           new Set(
-            list
+            visibleResults
               .map((r) => r.exams?.id)
               .filter((id): id is string => Boolean(id))
           )
@@ -88,9 +171,18 @@ export default function MyReportPage() {
               }
             });
             setExamAvgMap(nextAvgMap);
+          } else {
+            setExamAvgMap({});
           }
+        } else {
+          setExamAvgMap({});
         }
+      } else {
+        setResults([]);
+        setSelectedResultId('all');
+        setExamAvgMap({});
       }
+
       setLoading(false);
     };
 
@@ -169,11 +261,15 @@ export default function MyReportPage() {
         </div>
         <div className="bg-[#161922] border border-gray-800 rounded-xl p-4">
           <div className="text-xs text-gray-400">최고 점수</div>
-          <div className="text-2xl font-bold text-emerald-400 mt-1">{maxScore}점</div>
+          <div className="text-2xl font-bold text-emerald-400 mt-1">
+            {totalExams > 0 ? `${maxScore}점` : '-'}
+          </div>
         </div>
         <div className="bg-[#161922] border border-gray-800 rounded-xl p-4">
           <div className="text-xs text-gray-400">최근 시험 점수</div>
-          <div className="text-2xl font-bold text-amber-400 mt-1">{latestScore}점</div>
+          <div className="text-2xl font-bold text-amber-400 mt-1">
+            {totalExams > 0 ? `${latestScore}점` : '-'}
+          </div>
         </div>
       </div>
 
@@ -290,7 +386,7 @@ export default function MyReportPage() {
         </div>
         {totalExams === 0 ? (
           <div className="p-10 text-center text-sm text-gray-400">
-            아직 채점된 시험 기록이 없습니다.
+            진행중인 수업의 채점된 시험 기록이 없습니다.
           </div>
         ) : (
           <div className="divide-y divide-gray-800/70">
