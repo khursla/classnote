@@ -221,6 +221,9 @@ export default function ClassManager({
   const [printOrientation, setPrintOrientation] = useState<'landscape' | 'portrait'>('landscape');
 
   const isAdminRole = profile?.role === 'admin' || profile?.role === 'academy_admin';
+  // 관리자(최고·학원 관리자)가 '내 반만 보기' 상태일 때는 본인 반만 전반 대상에 포함
+  const transferPoolClasses =
+    isAdminRole && !showAllTeachers ? classes : academyAllClasses;
 
   useEffect(() => {
     return () => {
@@ -708,7 +711,7 @@ export default function ClassManager({
     }
   };
 
-  // 개별 / 다중 학생 전반 모달 열기 (같은 학원 내 반 목록만 표시)
+  // 개별 / 다중 학생 전반 모달 열기 ('내 반만 보기'일 때는 본인 반만 표시)
   const openTransferModal = (targets: StudentItem[], fromClass: ClassItem | null) => {
     if (targets.length === 0) return;
 
@@ -723,7 +726,7 @@ export default function ClassManager({
       }
     }
 
-    const candidates = academyAllClasses.filter((c) => c.id !== resolvedFromClass?.id);
+    const candidates = transferPoolClasses.filter((c) => c.id !== resolvedFromClass?.id);
     const defaultTarget =
       candidates.find((c) => c.status !== '종강')?.id || candidates[0]?.id || '';
 
@@ -774,7 +777,7 @@ export default function ClassManager({
         }
       }
 
-      const targetClassObj = academyAllClasses.find((c) => c.id === transferToClassId);
+      const targetClassObj = transferPoolClasses.find((c) => c.id === transferToClassId);
 
       if (fromClass && transferRemoveFromCurrent) {
         const { error: deleteErr } = await supabase
@@ -1553,7 +1556,7 @@ export default function ClassManager({
   };
 
   const transferDestinationOptions = transferTarget
-    ? academyAllClasses.filter((c) => c.id !== transferTarget.fromClass?.id)
+    ? transferPoolClasses.filter((c) => c.id !== transferTarget.fromClass?.id)
     : [];
   const transferActiveOptions = transferDestinationOptions.filter((c) => c.status !== '종강');
   const transferCompletedOptions = transferDestinationOptions.filter((c) => c.status === '종강');
@@ -2954,6 +2957,11 @@ export default function ClassManager({
                 {transferDestinationOptions.length === 0 ? (
                   <div className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg p-3">
                     이동할 수 있는 다른 클래스가 없습니다.
+                    {isAdminRole && !showAllTeachers && (
+                      <div className="mt-1 text-[11px] text-amber-300/90">
+                        다른 강사 반으로 이동하려면 상단의 <strong>내 반만 보기</strong> 버튼을 눌러 전체 보기로 전환해 주세요.
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <select
