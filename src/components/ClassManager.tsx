@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/components/AuthProvider';
+import { exportClassGradeExcel, exportStudentGradeExcel } from '@/lib/exportGradeExcel';
 import * as XLSX from 'xlsx';
 import {
   Plus,
@@ -24,6 +25,7 @@ import {
   Pencil,
   Archive,
   Undo2,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 interface ClassItem {
@@ -175,7 +177,12 @@ export default function ClassManager({
   const [grade, setGrade] = useState('고1');
   const [copyFromClassId, setCopyFromClassId] = useState('');
   const [selectedStudent, setSelectedStudent] = useState<StudentItem | null>(null);
+  const [selectedStudentClass, setSelectedStudentClass] = useState<ClassItem | null>(null);
   const [showAddStudents, setShowAddStudents] = useState(false);
+
+  // 성적 엑셀(차트 포함) 생성 중 상태
+  const [exportingClassGrades, setExportingClassGrades] = useState(false);
+  const [exportingStudentGrades, setExportingStudentGrades] = useState(false);
 
   // 클래스 정보 수정 모달 상태
   const [editingClass, setEditingClass] = useState<ClassItem | null>(null);
@@ -911,6 +918,47 @@ export default function ClassManager({
   const [editSessionTopic, setEditSessionTopic] = useState('');
   const [editSessionMemo, setEditSessionMemo] = useState('');
   const [editSessionExamId, setEditSessionExamId] = useState('');
+
+  // 반 전체 누적 성적 엑셀(차트 포함) 다운로드
+  const handleExportClassGrades = async (cls: ClassItem) => {
+    if (exportingClassGrades) return;
+    setExportingClassGrades(true);
+    try {
+      const teacherName = (cls.teacher_id && teacherMap[cls.teacher_id]) || profile?.name || '';
+      await exportClassGradeExcel({
+        cls,
+        students: enrolledStudents,
+        sessions,
+        exams: classExams,
+        teacherName,
+      });
+    } catch (err: any) {
+      alert('성적 엑셀 생성 실패: ' + (err?.message || err));
+    } finally {
+      setExportingClassGrades(false);
+    }
+  };
+
+  // 학생 개별 누적 성적 엑셀(차트 포함) 다운로드
+  const handleExportStudentGrades = async () => {
+    if (!selectedStudent || exportingStudentGrades) return;
+    setExportingStudentGrades(true);
+    try {
+      const teacherName =
+        (selectedStudentClass?.teacher_id && teacherMap[selectedStudentClass.teacher_id]) ||
+        profile?.name ||
+        '';
+      await exportStudentGradeExcel({
+        student: selectedStudent,
+        cls: selectedStudentClass,
+        teacherName,
+      });
+    } catch (err: any) {
+      alert('학생 성적 엑셀 생성 실패: ' + (err?.message || err));
+    } finally {
+      setExportingStudentGrades(false);
+    }
+  };
 
   // 교재불출 여부 개별 토글
   const handleToggleTextbook = async (
@@ -1666,7 +1714,10 @@ export default function ClassManager({
                     return (
                       <tr
                         key={st.id}
-                        onClick={() => setSelectedStudent(st)}
+                        onClick={() => {
+                          setSelectedStudent(st);
+                          setSelectedStudentClass(contextClass || null);
+                        }}
                         className={`border-b border-gray-800/60 transition cursor-pointer ${
                           isSelected ? 'bg-blue-500/10' : 'hover:bg-blue-500/10'
                         }`}
@@ -2351,9 +2402,38 @@ export default function ClassManager({
                             </div>
                           )}
 
-                          {/* 탭 3: 시험 정보 (수업 회차에 연결된 시험만 표시) */}
+                          {/* 탭 3: 시험 정보 (수업 회차에 연결된 시험만 표시 + 누적 성적 엑셀) */}
                           {activeTab === 'exams' && (
                             <div className="space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#161922] border border-gray-800 rounded-xl px-3.5 py-2.5">
+                                <div className="text-xs text-gray-400">
+                                  연결된 시험{' '}
+                                  <strong className="text-blue-400">{linkedClassExams.length}</strong>개
+                                  <span className="mx-1.5 text-gray-600">|</span>
+                                  수강생 <strong className="text-white">{enrolledStudents.length}</strong>명
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleExportClassGrades(cls)}
+                                  disabled={
+                                    exportingClassGrades ||
+                                    linkedClassExams.length === 0 ||
+                                    enrolledStudents.length === 0
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/35 text-emerald-300 text-xs font-semibold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                                  title={
+                                    linkedClassExams.length === 0
+                                      ? '수업 회차에 연결된 시험지가 없습니다.'
+                                      : '상단 차트 + 하단 상세 성적표 엑셀 다운로드'
+                                  }
+                                >
+                                  <FileSpreadsheet size={14} />
+                                  {exportingClassGrades
+                                    ? '엑셀 생성 중...'
+                                    : '누적 성적 엑셀 (차트 포함)'}
+                                </button>
+                              </div>
+
                               {linkedClassExams.length === 0 ? (
                                 <div className="text-xs text-gray-500 py-4 text-center">
                                   수업 회차에 연결된 시험이 없습니다.{' '}
@@ -2620,7 +2700,10 @@ export default function ClassManager({
                                             <td className="py-2 px-3 font-semibold text-white whitespace-nowrap">
                                               <button
                                                 type="button"
-                                                onClick={() => setSelectedStudent(st)}
+                                                onClick={() => {
+                                                  setSelectedStudent(st);
+                                                  setSelectedStudentClass(cls);
+                                                }}
                                                 className="hover:text-blue-400 underline-offset-4 hover:underline cursor-pointer"
                                               >
                                                 {st.name}
@@ -3035,7 +3118,10 @@ export default function ClassManager({
       {selectedStudent && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setSelectedStudent(null)}
+          onClick={() => {
+            setSelectedStudent(null);
+            setSelectedStudentClass(null);
+          }}
         >
           <div
             className="w-full max-w-md bg-[#161922] border border-gray-700 rounded-2xl p-6 space-y-5 shadow-2xl"
@@ -3046,10 +3132,14 @@ export default function ClassManager({
                 <h3 className="text-lg font-bold text-white">{selectedStudent.name}</h3>
                 <p className="text-xs text-gray-400 mt-0.5">
                   {selectedStudent.school} · {selectedStudent.grade}
+                  {selectedStudentClass ? ` · ${selectedStudentClass.name}` : ''}
                 </p>
               </div>
               <button
-                onClick={() => setSelectedStudent(null)}
+                onClick={() => {
+                  setSelectedStudent(null);
+                  setSelectedStudentClass(null);
+                }}
                 className="text-gray-400 hover:text-white p-1"
               >
                 <X className="w-5 h-5" />
@@ -3073,17 +3163,34 @@ export default function ClassManager({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
                 href={`/report/student/${selectedStudent.id}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex-1 text-center bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium py-2.5 rounded-lg transition"
+                className="flex-1 min-w-[130px] text-center bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium py-2.5 rounded-lg transition"
               >
                 누적 성적표 보기
               </a>
               <button
-                onClick={() => setSelectedStudent(null)}
+                type="button"
+                onClick={handleExportStudentGrades}
+                disabled={exportingStudentGrades}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/35 text-emerald-300 text-sm font-medium rounded-lg transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                title={
+                  selectedStudentClass
+                    ? `${selectedStudentClass.name} 기준 성적표 엑셀 다운로드`
+                    : '전체 응시 시험 기준 성적표 엑셀 다운로드'
+                }
+              >
+                <FileSpreadsheet size={15} />
+                {exportingStudentGrades ? '생성 중...' : '성적 엑셀'}
+              </button>
+              <button
+                onClick={() => {
+                  setSelectedStudent(null);
+                  setSelectedStudentClass(null);
+                }}
                 className="px-4 py-2.5 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm rounded-lg transition"
               >
                 닫기
