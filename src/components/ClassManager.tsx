@@ -424,6 +424,7 @@ export default function ClassManager({
           };
         })
         .filter(Boolean) as StudentItem[];
+      list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'));  
       setEnrolledStudents(list);
     } else {
       setEnrolledStudents([]);
@@ -1610,7 +1611,10 @@ export default function ClassManager({
   const transferCompletedOptions = transferDestinationOptions.filter((c) => c.status === '종강');
 
   // 학생 관리 화면과 동일한 학생 테이블 렌더러
-  const renderStudentTable = (list: StudentItem[], contextClass?: ClassItem) => {
+  const renderStudentTable = (rawList: StudentItem[], contextClass?: ClassItem) => {
+    const list = [...rawList].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'ko')
+    );
     const allListSelected =
       list.length > 0 && list.every((st) => selectedEnrolledIds.includes(st.id));
 
