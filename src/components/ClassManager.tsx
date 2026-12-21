@@ -1795,22 +1795,22 @@ export default function ClassManager({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         {isCompletedView ? (
           <div>
-            <h1 className="text-xl font-bold text-white flex items-center gap-2">
-              <Archive className="text-amber-400" size={20} />
+            <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+              <Archive className="text-amber-600" size={20} />
               종강 클래스
-              <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+              <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-800 font-semibold">
                 {completedClasses.length}개
               </span>
             </h1>
-            <p className="text-sm text-gray-400 mt-1">
+            <p className="text-sm text-gray-600 mt-1">
               종강된 클래스를 모아 보는 공간입니다. 오른쪽 스위치를 켜면(ON){' '}
-              <strong className="text-gray-200">클래스 관리</strong>로 돌아갑니다.
+              <strong className="text-gray-900">클래스 관리</strong>로 돌아갑니다.
             </p>
           </div>
         ) : (
-          <p className="text-sm text-gray-400">
+          <p className="text-sm text-gray-600">
             운영 중인 클래스를 등록하고 관리합니다. 스위치를 끄면 종강 처리되어{' '}
-            <strong className="text-gray-200">종강 클래스</strong> 메뉴로 이동합니다.
+            <strong className="text-gray-900">종강 클래스</strong> 메뉴로 이동합니다.
           </p>
         )}
 
@@ -1918,10 +1918,10 @@ export default function ClassManager({
           </button>
         </form>
       ) : (
-        <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
-          <Archive size={15} className="shrink-0 text-amber-300" />
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 text-xs text-amber-950 flex items-center gap-2">
+          <Archive size={15} className="shrink-0 text-amber-700" />
           <span>
-            종강된 클래스는 <strong>클래스 관리</strong> 화면에서 분리되며, 성적표에서는 <strong>종강 수업</strong> 탭으로 따로 확인할 수 있습니다. 새 반 개설 시 <strong>기존 반 학생 가져오기</strong>로 수강생을 그대로 불러올 수 있습니다.
+            종강된 클래스는 <strong className="font-bold text-amber-900">클래스 관리</strong> 화면에서 분리되며, 성적표에서는 <strong className="font-bold text-amber-900">종강 수업</strong> 탭으로 따로 확인할 수 있습니다. 새 반 개설 시 <strong className="font-bold text-amber-900">기존 반 학생 가져오기</strong>로 수강생을 그대로 불러올 수 있습니다.
           </span>
         </div>
       )}
