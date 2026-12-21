@@ -1921,7 +1921,7 @@ export default function ClassManager({
         <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
           <Archive size={15} className="shrink-0 text-amber-300" />
           <span>
-            종강된 클래스는 <strong>클래스 관리</strong> 화면과 학부모·학생 성적표에서 숨겨집니다. 새 반 개설 시 <strong>기존 반 학생 가져오기</strong>로 수강생을 그대로 불러올 수 있습니다.
+            종강된 클래스는 <strong>클래스 관리</strong> 화면에서 분리되며, 성적표에서는 <strong>종강 수업</strong> 탭으로 따로 확인할 수 있습니다. 새 반 개설 시 <strong>기존 반 학생 가져오기</strong>로 수강생을 그대로 불러올 수 있습니다.
           </span>
         </div>
       )}
@@ -3169,12 +3169,28 @@ export default function ClassManager({
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
-                href={`/report/student/${selectedStudent.id}`}
+                href={(() => {
+                  const isTargetCompleted = selectedStudentClass
+                    ? selectedStudentClass.status === '종강'
+                    : isCompletedView;
+                  const params = new URLSearchParams();
+                  params.set('status', isTargetCompleted ? 'completed' : 'active');
+                  if (selectedStudentClass?.id) {
+                    params.set('classId', selectedStudentClass.id);
+                  }
+                  return `/report/student/${selectedStudent.id}?${params.toString()}`;
+                })()}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex-1 min-w-[130px] text-center bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium py-2.5 rounded-lg transition"
+                className={`flex-1 min-w-[130px] text-center text-white text-sm font-medium py-2.5 rounded-lg transition ${
+                  (selectedStudentClass ? selectedStudentClass.status === '종강' : isCompletedView)
+                    ? 'bg-amber-600 hover:bg-amber-500'
+                    : 'bg-blue-600 hover:bg-blue-500'
+                }`}
               >
-                누적 성적표 보기
+                {(selectedStudentClass ? selectedStudentClass.status === '종강' : isCompletedView)
+                  ? '종강 성적표 보기'
+                  : '누적 성적표 보기'}
               </a>
               <button
                 type="button"

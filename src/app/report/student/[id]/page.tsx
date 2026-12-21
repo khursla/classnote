@@ -10,6 +10,7 @@ import {
   XCircle,
   BookOpen,
   Printer,
+  Archive,
 } from 'lucide-react';
 import WrongNoteModal, { WrongNoteItem } from '@/components/WrongNoteModal';
 
@@ -18,6 +19,12 @@ interface StudentInfo {
   name: string;
   school: string | null;
   grade: string | null;
+}
+
+interface ClassInfo {
+  id: string;
+  name: string;
+  status: string;
 }
 
 interface QuestionItem {
@@ -42,6 +49,21 @@ interface ExamResultRow {
   } | null;
 }
 
+interface SeparatedExamResult extends ExamResultRow {
+  activeClassIds: string[];
+  completedClassIds: string[];
+}
+
+interface SessionItem {
+  id: string;
+  class_id: string;
+  session_no: number;
+  session_date: string;
+  topic: string | null;
+  memo: string | null;
+  exam_id: string | null;
+}
+
 export default function StudentPublicReportPage({
   params,
 }: {
@@ -49,24 +71,20 @@ export default function StudentPublicReportPage({
 }) {
   const { id: studentId } = use(params);
   const [student, setStudent] = useState<StudentInfo | null>(null);
-  const [classes, setClasses] = useState<string[]>([]);
-  const [results, setResults] = useState<ExamResultRow[]>([]);
+  const [activeClasses, setActiveClasses] = useState<ClassInfo[]>([]);
+  const [completedClasses, setCompletedClasses] = useState<ClassInfo[]>([]);
+  const [activeResults, setActiveResults] = useState<SeparatedExamResult[]>([]);
+  const [completedResults, setCompletedResults] = useState<SeparatedExamResult[]>([]);
+  const [activeSessions, setActiveSessions] = useState<SessionItem[]>([]);
+  const [completedSessions, setCompletedSessions] = useState<SessionItem[]>([]);
   const [examAvgMap, setExamAvgMap] = useState<Record<string, { avg: number; count: number }>>({});
+
+  const [statusTab, setStatusTab] = useState<'active' | 'completed'>('active');
+  const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [selectedResultId, setSelectedResultId] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [wrongModalOpen, setWrongModalOpen] = useState(false);
   const [selectedWrongId, setSelectedWrongId] = useState<string | null>(null);
-  const [sessions, setSessions] = useState<
-    {
-      id: string;
-      class_id: string;
-      session_no: number;
-      session_date: string;
-      topic: string | null;
-      memo: string | null;
-      exam_id: string | null;
-    }[]
-  >([]);
 
   useEffect(() => {
     const fetchReport = async () => {
@@ -92,32 +110,34 @@ export default function StudentPublicReportPage({
 
       // 진행중 / 종강 클래스 분리
       const clsRows = (clsRes.data || []) as any[];
-      const activeClassIds = new Set<string>();
-      const completedClassIds = new Set<string>();
-      const classStatusMap: Record<string, string | null> = {};
-      const activeClassNames: string[] = [];
+      const allClassInfoMap: Record<string, ClassInfo> = {};
+      const activeClassMap = new Map<string, ClassInfo>();
+      const completedClassMap = new Map<string, ClassInfo>();
 
       clsRows.forEach((row) => {
         const clsObj = Array.isArray(row.classes) ? row.classes[0] : row.classes;
         const cid = row.class_id || clsObj?.id;
         if (!cid || !clsObj) return;
         const status = String(clsObj.status || '').trim();
-        classStatusMap[cid] = status || null;
+        const info: ClassInfo = {
+          id: cid,
+          name: clsObj.name || '클래스',
+          status,
+        };
+        allClassInfoMap[cid] = info;
         if (status === '종강') {
-          completedClassIds.add(cid);
+          completedClassMap.set(cid, info);
         } else {
-          activeClassIds.add(cid);
-          if (clsObj.name) activeClassNames.push(clsObj.name);
+          activeClassMap.set(cid, info);
         }
       });
-      setClasses(activeClassNames);
 
-      // 수업 회차 조회 (안내는 진행중 반만 표시, 시험 필터링용으로 전체 회차 확인)
+      // 진행중 / 종강 반 전체의 수업 회차 조회
       const allClassIds = Array.from(
-        new Set([...Array.from(activeClassIds), ...Array.from(completedClassIds)])
+        new Set([...Array.from(activeClassMap.keys()), ...Array.from(completedClassMap.keys())])
       );
-      const activeSessionExamIds = new Set<string>();
-      const completedSessionExamIds = new Set<string>();
+      const activeSessionExamMap: Record<string, string[]> = {};
+      const completedSessionExamMap: Record<string, string[]> = {};
 
       if (allClassIds.length > 0) {
         const { data: sessData } = await supabase
@@ -128,27 +148,40 @@ export default function StudentPublicReportPage({
           .order('session_no', { ascending: true });
 
         if (sessData) {
-          setSessions(sessData.filter((s: any) => activeClassIds.has(s.class_id)));
+          const rows = sessData as SessionItem[];
+          setActiveSessions(rows.filter((s) => activeClassMap.has(s.class_id)));
+          setCompletedSessions(rows.filter((s) => completedClassMap.has(s.class_id)));
 
-          sessData.forEach((s: any) => {
+          rows.forEach((s) => {
             if (!s.exam_id) return;
-            if (activeClassIds.has(s.class_id)) {
-              activeSessionExamIds.add(s.exam_id);
-            } else if (completedClassIds.has(s.class_id)) {
-              completedSessionExamIds.add(s.exam_id);
+            if (activeClassMap.has(s.class_id)) {
+              if (!activeSessionExamMap[s.exam_id]) activeSessionExamMap[s.exam_id] = [];
+              if (!activeSessionExamMap[s.exam_id].includes(s.class_id)) {
+                activeSessionExamMap[s.exam_id].push(s.class_id);
+              }
+            } else if (completedClassMap.has(s.class_id)) {
+              if (!completedSessionExamMap[s.exam_id]) completedSessionExamMap[s.exam_id] = [];
+              if (!completedSessionExamMap[s.exam_id].includes(s.class_id)) {
+                completedSessionExamMap[s.exam_id].push(s.class_id);
+              }
             }
           });
         } else {
-          setSessions([]);
+          setActiveSessions([]);
+          setCompletedSessions([]);
         }
       } else {
-        setSessions([]);
+        setActiveSessions([]);
+        setCompletedSessions([]);
       }
+
+      const nextActiveResults: SeparatedExamResult[] = [];
+      const nextCompletedResults: SeparatedExamResult[] = [];
 
       if (resRes.data) {
         const rawResults = resRes.data as unknown as ExamResultRow[];
 
-        // 현재 수강 목록에 없는 클래스(예: 전반 이전 반)의 종강 여부도 추가 확인
+        // 현재 수강 목록에 없는 클래스(예: 전반 이전 반)의 이름·종강 여부도 추가 확인
         const examClassIds = Array.from(
           new Set(
             rawResults
@@ -156,97 +189,219 @@ export default function StudentPublicReportPage({
               .filter((cid): cid is string => Boolean(cid))
           )
         );
-        const missingClassIds = examClassIds.filter((cid) => !(cid in classStatusMap));
+        const missingClassIds = examClassIds.filter((cid) => !(cid in allClassInfoMap));
         if (missingClassIds.length > 0) {
           const { data: extraClasses } = await supabase
             .from('classes')
-            .select('id, status')
+            .select('id, name, status')
             .in('id', missingClassIds);
-          (extraClasses || []).forEach((c: { id: string; status: string | null }) => {
-            classStatusMap[c.id] = String(c.status || '').trim() || null;
-          });
+          (extraClasses || []).forEach(
+            (c: { id: string; name: string | null; status: string | null }) => {
+              allClassInfoMap[c.id] = {
+                id: c.id,
+                name: c.name || '클래스',
+                status: String(c.status || '').trim(),
+              };
+            }
+          );
         }
 
-        const visibleResults = rawResults.filter((r) => {
+        rawResults.forEach((r) => {
           const examId = r.exams?.id;
           const examClassId = r.exams?.class_id;
 
-          // 1순위: 진행중 수업 회차에 연결된 시험이면 표시
-          if (examId && activeSessionExamIds.has(examId)) return true;
+          const activeSessIds = examId ? activeSessionExamMap[examId] || [] : [];
+          const completedSessIds = examId ? completedSessionExamMap[examId] || [] : [];
 
-          // 2순위: 종강된 수업 회차에 연결된 시험이면 숨김
-          if (examId && completedSessionExamIds.has(examId)) return false;
+          const examClassStatus = examClassId ? allClassInfoMap[examClassId]?.status : undefined;
+          const isExamClassCompleted = examClassStatus === '종강';
 
-          // 3순위: 회차 미연결 시 시험 자체 소속 클래스가 종강이면 숨김
+          const activeClassIds =
+            activeSessIds.length > 0
+              ? Array.from(new Set(activeSessIds))
+              : examClassId && !isExamClassCompleted
+              ? [examClassId]
+              : [];
+
+          const completedClassIds =
+            completedSessIds.length > 0
+              ? Array.from(new Set(completedSessIds))
+              : examClassId && isExamClassCompleted
+              ? [examClassId]
+              : [];
+
+          const enriched: SeparatedExamResult = {
+            ...r,
+            activeClassIds,
+            completedClassIds,
+          };
+
+          // 1) 진행중 수업 기록 분류
           if (
-            examClassId &&
-            (completedClassIds.has(examClassId) || classStatusMap[examClassId] === '종강')
+            activeSessIds.length > 0 ||
+            (completedSessIds.length === 0 && !(examClassId && isExamClassCompleted))
           ) {
-            return false;
+            nextActiveResults.push(enriched);
+            activeClassIds.forEach((cid) => {
+              if (allClassInfoMap[cid] && !activeClassMap.has(cid)) {
+                activeClassMap.set(cid, allClassInfoMap[cid]);
+              }
+            });
           }
 
-          return true;
+          // 2) 종강 수업 기록 분류
+          if (
+            completedSessIds.length > 0 ||
+            (activeSessIds.length === 0 && Boolean(examClassId && isExamClassCompleted))
+          ) {
+            nextCompletedResults.push(enriched);
+            completedClassIds.forEach((cid) => {
+              if (allClassInfoMap[cid] && !completedClassMap.has(cid)) {
+                completedClassMap.set(cid, allClassInfoMap[cid]);
+              }
+            });
+          }
         });
 
-        setResults(visibleResults);
-        // 기본값: 가장 최근 시험이 있으면 최근 시험 선택
-        if (visibleResults.length > 0) {
-          setSelectedResultId(visibleResults[visibleResults.length - 1].id);
-        } else {
-          setSelectedResultId('all');
-        }
-
-        // 노출되는 회차 시험의 전체 응시생 평균(당회차 평균) 조회
-        const examIds = Array.from(
+        // 진행중·종강 전체 시험의 당회차 평균 일괄 조회 (1,000행 초과 대비 분할 조회)
+        const allExamIds = Array.from(
           new Set(
-            visibleResults
+            [...nextActiveResults, ...nextCompletedResults]
               .map((r) => r.exams?.id)
               .filter((id): id is string => Boolean(id))
           )
         );
-        if (examIds.length > 0) {
-          const { data: allResData } = await supabase
-            .from('exam_results')
-            .select('exam_id, score')
-            .in('exam_id', examIds);
 
-          if (allResData) {
-            const grouped: Record<string, number[]> = {};
-            allResData.forEach((row: { exam_id: string; score: number | null }) => {
-              if (row.score !== null && row.score !== undefined) {
-                if (!grouped[row.exam_id]) grouped[row.exam_id] = [];
-                grouped[row.exam_id].push(Number(row.score));
-              }
-            });
+        if (allExamIds.length > 0) {
+          const allResData: { exam_id: string; score: number | null }[] = [];
+          const pageSize = 1000;
+          let from = 0;
 
-            const nextAvgMap: Record<string, { avg: number; count: number }> = {};
-            Object.entries(grouped).forEach(([exId, scores]) => {
-              if (scores.length > 0) {
-                const sum = scores.reduce((a, b) => a + b, 0);
-                nextAvgMap[exId] = {
-                  avg: Math.round((sum / scores.length) * 10) / 10,
-                  count: scores.length,
-                };
-              }
-            });
-            setExamAvgMap(nextAvgMap);
-          } else {
-            setExamAvgMap({});
+          while (true) {
+            const { data: pageData, error: pageErr } = await supabase
+              .from('exam_results')
+              .select('exam_id, score')
+              .in('exam_id', allExamIds)
+              .range(from, from + pageSize - 1);
+
+            if (pageErr || !pageData) break;
+            allResData.push(...(pageData as { exam_id: string; score: number | null }[]));
+            if (pageData.length < pageSize) break;
+            from += pageSize;
           }
+
+          const grouped: Record<string, number[]> = {};
+          allResData.forEach((row) => {
+            if (row.score !== null && row.score !== undefined) {
+              if (!grouped[row.exam_id]) grouped[row.exam_id] = [];
+              grouped[row.exam_id].push(Number(row.score));
+            }
+          });
+
+          const nextAvgMap: Record<string, { avg: number; count: number }> = {};
+          Object.entries(grouped).forEach(([exId, scores]) => {
+            if (scores.length > 0) {
+              const sum = scores.reduce((a, b) => a + b, 0);
+              nextAvgMap[exId] = {
+                avg: Math.round((sum / scores.length) * 10) / 10,
+                count: scores.length,
+              };
+            }
+          });
+          setExamAvgMap(nextAvgMap);
         } else {
           setExamAvgMap({});
         }
       } else {
-        setResults([]);
-        setSelectedResultId('all');
         setExamAvgMap({});
       }
+
+      const nextActiveClasses = Array.from(activeClassMap.values());
+      const nextCompletedClasses = Array.from(completedClassMap.values());
+
+      setActiveClasses(nextActiveClasses);
+      setCompletedClasses(nextCompletedClasses);
+      setActiveResults(nextActiveResults);
+      setCompletedResults(nextCompletedResults);
+
+      // URL 파라미터(?status=completed&classId=...)로 초기 탭·반 자동 선택
+      const searchParams =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const paramStatus = searchParams?.get('status');
+      const paramClassId = searchParams?.get('classId');
+
+      let initialTab: 'active' | 'completed' = 'active';
+      if (paramStatus === 'completed') {
+        initialTab = 'completed';
+      } else if (paramStatus === 'active') {
+        initialTab = 'active';
+      } else if (nextActiveResults.length === 0 && nextCompletedResults.length > 0) {
+        initialTab = 'completed';
+      }
+
+      const initialClassList =
+        initialTab === 'completed' ? nextCompletedClasses : nextActiveClasses;
+      const initialClassId =
+        paramClassId && initialClassList.some((c) => c.id === paramClassId)
+          ? paramClassId
+          : 'all';
+
+      const initialTabResults =
+        initialTab === 'completed' ? nextCompletedResults : nextActiveResults;
+      const initialFilteredResults =
+        initialClassId === 'all'
+          ? initialTabResults
+          : initialTabResults.filter((r) =>
+              initialTab === 'completed'
+                ? r.completedClassIds.includes(initialClassId)
+                : r.activeClassIds.includes(initialClassId)
+            );
+
+      setStatusTab(initialTab);
+      setSelectedClassId(initialClassId);
+      setSelectedResultId(
+        initialFilteredResults.length > 0
+          ? initialFilteredResults[initialFilteredResults.length - 1].id
+          : 'all'
+      );
 
       setLoading(false);
     };
 
     if (studentId) fetchReport();
   }, [studentId]);
+
+  const getResultsFor = (tab: 'active' | 'completed', classId: string) => {
+    const base = tab === 'completed' ? completedResults : activeResults;
+    if (classId === 'all') return base;
+    return base.filter((r) =>
+      tab === 'completed'
+        ? r.completedClassIds.includes(classId)
+        : r.activeClassIds.includes(classId)
+    );
+  };
+
+  const handleChangeTab = (nextTab: 'active' | 'completed') => {
+    if (nextTab === statusTab) return;
+    const nextFiltered = getResultsFor(nextTab, 'all');
+    setStatusTab(nextTab);
+    setSelectedClassId('all');
+    setSelectedResultId(
+      nextFiltered.length > 0 ? nextFiltered[nextFiltered.length - 1].id : 'all'
+    );
+    setWrongModalOpen(false);
+    setSelectedWrongId(null);
+  };
+
+  const handleChangeClassFilter = (nextClassId: string) => {
+    const nextFiltered = getResultsFor(statusTab, nextClassId);
+    setSelectedClassId(nextClassId);
+    setSelectedResultId(
+      nextFiltered.length > 0 ? nextFiltered[nextFiltered.length - 1].id : 'all'
+    );
+    setWrongModalOpen(false);
+    setSelectedWrongId(null);
+  };
 
   if (loading) {
     return (
@@ -263,6 +418,23 @@ export default function StudentPublicReportPage({
       </div>
     );
   }
+
+  const isCompletedTab = statusTab === 'completed';
+  const showStatusTabs =
+    completedClasses.length > 0 || completedResults.length > 0 || isCompletedTab;
+
+  const allTabClasses = isCompletedTab ? completedClasses : activeClasses;
+  const displayedHeaderClasses =
+    selectedClassId === 'all'
+      ? allTabClasses
+      : allTabClasses.filter((c) => c.id === selectedClassId);
+
+  const results = getResultsFor(statusTab, selectedClassId);
+  const allTabSessions = isCompletedTab ? completedSessions : activeSessions;
+  const sessions =
+    selectedClassId === 'all'
+      ? allTabSessions
+      : allTabSessions.filter((s) => s.class_id === selectedClassId);
 
   const totalExams = results.length;
   const maxScore =
@@ -306,6 +478,13 @@ export default function StudentPublicReportPage({
     });
   });
 
+  const wrongNoteTitle =
+    selectedClassId !== 'all'
+      ? `${student.name} (${displayedHeaderClasses[0]?.name || ''})`
+      : isCompletedTab
+      ? `${student.name} (종강 수업)`
+      : student.name;
+
   return (
     <div className="min-h-screen bg-[#0f1117] text-white py-8 px-4">
       <div className="max-w-3xl mx-auto space-y-6">
@@ -313,29 +492,131 @@ export default function StudentPublicReportPage({
         <div className="bg-[#161922] border border-gray-800 rounded-2xl p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-semibold text-blue-400 mb-1">ClassNote 성적 리포트</div>
+              <div className="flex items-center gap-2 mb-1">
+                <span className="text-xs font-semibold text-blue-400">
+                  ClassNote 성적 리포트
+                </span>
+                {isCompletedTab && (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                    종강 수업
+                  </span>
+                )}
+              </div>
               <h1 className="text-2xl font-bold text-white flex items-center gap-2">
-                <Award className="text-blue-400" size={24} />
+                <Award
+                  className={isCompletedTab ? 'text-amber-400' : 'text-blue-400'}
+                  size={24}
+                />
                 {student.name} 학생
               </h1>
               <p className="text-xs text-gray-400 mt-1">
                 {student.school || '학교 미입력'} · {student.grade || '학년 미입력'}
               </p>
             </div>
-            {classes.length > 0 && (
+            {displayedHeaderClasses.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
-                {classes.map((c, i) => (
+                {displayedHeaderClasses.map((c) => (
                   <span
-                    key={i}
-                    className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/20"
+                    key={c.id}
+                    className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border ${
+                      isCompletedTab
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/25'
+                        : 'bg-blue-500/15 text-blue-300 border-blue-500/20'
+                    }`}
                   >
-                    <BookOpen size={12} /> {c}
+                    {isCompletedTab ? <Archive size={12} /> : <BookOpen size={12} />} {c.name}
                   </span>
                 ))}
               </div>
             )}
           </div>
         </div>
+
+        {/* 진행중 수업 / 종강 수업 탭 분리 */}
+        {showStatusTabs && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleChangeTab('active')}
+                className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer ${
+                  !isCompletedTab
+                    ? 'bg-blue-600 border-blue-500 text-white'
+                    : 'bg-[#161922] border-gray-800 text-gray-400 hover:text-white hover:border-gray-600'
+                }`}
+              >
+                <BookOpen size={15} />
+                진행중 수업
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[11px] ${
+                    !isCompletedTab ? 'bg-white/20 text-white' : 'bg-gray-800 text-gray-300'
+                  }`}
+                >
+                  {activeResults.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleChangeTab('completed')}
+                className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer ${
+                  isCompletedTab
+                    ? 'bg-amber-600/90 border-amber-500 text-white'
+                    : 'bg-[#161922] border-gray-800 text-gray-400 hover:text-white hover:border-gray-600'
+                }`}
+              >
+                <Archive size={15} />
+                종강 수업
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[11px] ${
+                    isCompletedTab ? 'bg-white/20 text-white' : 'bg-gray-800 text-gray-300'
+                  }`}
+                >
+                  {completedResults.length}
+                </span>
+              </button>
+            </div>
+
+            {/* 같은 상태의 수업이 2개 이상일 때 반별 필터 */}
+            {allTabClasses.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleChangeClassFilter('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                    selectedClassId === 'all'
+                      ? isCompletedTab
+                        ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                        : 'bg-blue-500/20 border-blue-500/40 text-blue-200'
+                      : 'bg-[#161922] border-gray-800 text-gray-400 hover:text-white'
+                  }`}
+                >
+                  전체 ({getResultsFor(statusTab, 'all').length})
+                </button>
+                {allTabClasses.map((c) => {
+                  const count = getResultsFor(statusTab, c.id).length;
+                  const active = selectedClassId === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => handleChangeClassFilter(c.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                        active
+                          ? isCompletedTab
+                            ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                            : 'bg-blue-500/20 border-blue-500/40 text-blue-200'
+                          : 'bg-[#161922] border-gray-800 text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      {c.name} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 성적 요약 4칸 */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -371,12 +652,17 @@ export default function StudentPublicReportPage({
           </div>
         </div>
 
-        {/* 이번 주 진도사항 & 공지사항 (진행중 수업만 표시) */}
+        {/* 진도사항 & 공지사항 (현재 탭·반 기준) */}
         {activeSession && (activeSession.topic || activeSession.memo) && (
           <div className="bg-[#161922] border border-gray-800 rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between text-xs text-gray-400">
-              <span className="flex items-center gap-1.5 font-semibold text-blue-400">
-                <BookOpen size={15} /> 수업 안내 ({activeSession.session_no}회차)
+              <span
+                className={`flex items-center gap-1.5 font-semibold ${
+                  isCompletedTab ? 'text-amber-400' : 'text-blue-400'
+                }`}
+              >
+                {isCompletedTab ? <Archive size={15} /> : <BookOpen size={15} />}
+                {isCompletedTab ? '종강 수업 기록' : '수업 안내'} ({activeSession.session_no}회차)
               </span>
               {activeSession.session_date && <span>{activeSession.session_date}</span>}
             </div>
@@ -385,7 +671,7 @@ export default function StudentPublicReportPage({
               {activeSession.topic && (
                 <div className="bg-[#0f1117] border border-gray-800/80 rounded-xl p-3.5">
                   <div className="text-xs font-semibold text-emerald-400 mb-1">
-                    이번 주 진도사항
+                    {isCompletedTab ? '진도사항' : '이번 주 진도사항'}
                   </div>
                   <div className="text-sm text-gray-200 whitespace-pre-line leading-relaxed">
                     {activeSession.topic}
@@ -521,8 +807,30 @@ export default function StudentPublicReportPage({
           </div>
 
           {totalExams === 0 ? (
-            <div className="text-center text-xs text-gray-500 py-8">
-              진행중인 수업의 채점된 시험 기록이 없습니다.
+            <div className="text-center text-xs text-gray-500 py-8 space-y-3">
+              <div>
+                {isCompletedTab
+                  ? '종강된 수업의 채점된 시험 기록이 없습니다.'
+                  : '진행중인 수업의 채점된 시험 기록이 없습니다.'}
+              </div>
+              {!isCompletedTab && completedResults.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleChangeTab('completed')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold transition cursor-pointer"
+                >
+                  <Archive size={13} /> 종강 수업 성적표 보기 ({completedResults.length}회)
+                </button>
+              )}
+              {isCompletedTab && activeResults.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleChangeTab('active')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 text-xs font-semibold transition cursor-pointer"
+                >
+                  <BookOpen size={13} /> 진행중 수업 성적표 보기 ({activeResults.length}회)
+                </button>
+              )}
             </div>
           ) : selectedResultId === 'all' ? (
             /* 전체 회차 목록 */
@@ -658,7 +966,7 @@ export default function StudentPublicReportPage({
       </div>
       {wrongModalOpen && student && (
         <WrongNoteModal
-          studentName={student.name}
+          studentName={wrongNoteTitle}
           items={allWrongItems}
           initialSelectedId={selectedWrongId}
           onClose={() => setWrongModalOpen(false)}
