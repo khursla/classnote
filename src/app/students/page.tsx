@@ -98,6 +98,88 @@ function toStoredGrade(displayGrade: string, createdAt?: string): string {
     return GRADE_ORDER[baseIdx];
 }
 
+function getTodayStamp(): string {
+    const d = new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}${mm}${dd}`;
+}
+
+function sanitizeFileName(name: string): string {
+    return (name || '명단')
+        .replace(/[<>:"/\\|?*]/g, '_')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+}
+
+function makeUniqueSheetName(raw: string, usedNamesLower: Set<string>): string {
+    const cleaned =
+        (raw || '시트')
+            .replace(/[:\\/?*\[\]]/g, '_')
+            .replace(/^'+|'+$/g, '')
+            .replace(/\s+/g, ' ')
+            .trim() || '시트';
+    let candidate = cleaned.slice(0, 31);
+    let seq = 2;
+    while (usedNamesLower.has(candidate.toLowerCase())) {
+        const suffix = `_${seq}`;
+        candidate = `${cleaned.slice(0, 31 - suffix.length)}${suffix}`;
+        seq += 1;
+    }
+    usedNamesLower.add(candidate.toLowerCase());
+    return candidate;
+}
+
+function buildStudentSheet(
+    list: Student[],
+    getClassNamesLabel: (studentId: string) => string
+): XLSX.WorkSheet {
+    const sorted = [...list].sort((a, b) =>
+        (a.name || '').localeCompare(b.name || '', 'ko')
+    );
+    const headers = ['이름', '학교', '학년', '학부모 전화번호', '학생 전화번호', '소속 반'];
+    const rows = sorted.map((st) => ({
+        이름: st.name || '',
+        학교: st.school || '',
+        학년: st.grade || '',
+        '학부모 전화번호': st.parent_phone || '',
+        '학생 전화번호': st.student_phone || '',
+        '소속 반': getClassNamesLabel(st.id),
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
+
+    // 전화번호 컬럼(D, E)은 앞자리 0 손실 방지를 위해 텍스트 서식(@) 적용
+    const ref = ws['!ref'] || 'A1:F1';
+    const range = XLSX.utils.decode_range(ref);
+    for (let R = 1; R <= range.e.r; R++) {
+        [3, 4].forEach((C) => {
+            const addr = XLSX.utils.encode_cell({ r: R, c: C });
+            const cell = ws[addr] as XLSX.CellObject | undefined;
+            if (cell) {
+                cell.t = 's';
+                cell.v = String(cell.v ?? '');
+                cell.z = '@';
+            }
+        });
+    }
+
+    const maxClassCol = rows.reduce((max, r) => Math.max(max, r['소속 반'].length * 1.6), 18);
+    ws['!cols'] = [
+        { wch: 12 },
+        { wch: 16 },
+        { wch: 10 },
+        { wch: 18 },
+        { wch: 18 },
+        { wch: Math.min(Math.max(Math.ceil(maxClassCol), 20), 60) },
+    ];
+    ws['!autofilter'] = { ref };
+
+    return ws;
+}
+
 export default function StudentsPage() {
     const { profile } = useAuth();
     const [students, setStudents] = useState<Student[]>([]);
@@ -651,10 +733,41 @@ export default function StudentsPage() {
         : classList.filter((c) => c.teacher_id === profile?.id);
 
     const visibleClassIds = new Set(visibleClasses.map((c) => c.id));
-    const visibleClassStudentIds = new Set(
-        classLinks.filter((l) => visibleClassIds.has(l.class_id)).map((l) => l.student_id)
-    );
-    const allEnrolledStudentIds = new Set(classLinks.map((l) => l.student_id));
+    const visibleClassMap = new Map<string, ClassOption>();
+    visibleClasses.forEach((c) => visibleClassMap.set(c.id, c));
+
+    const classToStudentIds = new Map<string, Set<string>>();
+    const studentToClasses = new Map<string, ClassOption[]>();
+    const visibleClassStudentIds = new Set<string>();
+    const allEnrolledStudentIds = new Set<string>();
+
+    classLinks.forEach((l) => {
+        allEnrolledStudentIds.add(l.student_id);
+        if (!visibleClassIds.has(l.class_id)) return;
+
+        visibleClassStudentIds.add(l.student_id);
+
+        if (!classToStudentIds.has(l.class_id)) {
+            classToStudentIds.set(l.class_id, new Set<string>());
+        }
+        classToStudentIds.get(l.class_id)!.add(l.student_id);
+
+        const clsObj = visibleClassMap.get(l.class_id);
+        if (clsObj) {
+            const existing = studentToClasses.get(l.student_id) || [];
+            if (!existing.some((c) => c.id === clsObj.id)) {
+                existing.push(clsObj);
+                studentToClasses.set(l.student_id, existing);
+            }
+        }
+    });
+
+    const getClassNamesLabel = (studentId: string): string => {
+        const list = studentToClasses.get(studentId) || [];
+        return list
+            .map((c) => (c.status === '종강' ? `${c.name}(종강)` : c.name))
+            .join(', ');
+    };
 
     // 현재 범위에 속한 전체 학생 목록
     const scopedStudents = students.filter((s) => {
@@ -680,6 +793,13 @@ export default function StudentsPage() {
           )
         : [];
 
+    const sortedVisibleClasses = [...visibleClasses].sort((a, b) => {
+        const aDone = a.status === '종강' ? 1 : 0;
+        const bDone = b.status === '종강' ? 1 : 0;
+        return aDone - bDone;
+    });
+
+    // 샘플 양식 다운로드
     const handleExcelDownload = () => {
         const sampleData = [
             {
@@ -708,6 +828,89 @@ export default function StudentsPage() {
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, '학생등록양식');
         XLSX.writeFile(wb, 'ClassNote_학생등록_샘플양식.xlsx');
+    };
+
+    // 단일 목록 엑셀 다운로드 (반별 / 미배정 / 검색 결과 / 선택 명단)
+    const handleExportSingleList = (list: Student[], label: string) => {
+        if (list.length === 0) {
+            alert('내보낼 학생 명단이 없습니다.');
+            return;
+        }
+        const wb = XLSX.utils.book_new();
+        const usedSheetNames = new Set<string>();
+        const ws = buildStudentSheet(list, getClassNamesLabel);
+        XLSX.utils.book_append_sheet(
+            wb,
+            ws,
+            makeUniqueSheetName(label, usedSheetNames)
+        );
+        XLSX.writeFile(wb, `ClassNote_${sanitizeFileName(label)}_${getTodayStamp()}.xlsx`);
+    };
+
+    // 전체 명단 엑셀 다운로드 (전체명단 + 반별 시트 + 반 미배정 시트)
+    const handleExportMultiSheet = (baseList: Student[]) => {
+        if (baseList.length === 0) {
+            alert('내보낼 학생 명단이 없습니다.');
+            return;
+        }
+
+        const wb = XLSX.utils.book_new();
+        const usedSheetNames = new Set<string>();
+
+        // 1) 전체명단 시트
+        const allSheet = buildStudentSheet(baseList, getClassNamesLabel);
+        XLSX.utils.book_append_sheet(
+            wb,
+            allSheet,
+            makeUniqueSheetName('전체명단', usedSheetNames)
+        );
+
+        // 2) 반별 시트 (학생이 1명 이상인 반)
+        sortedVisibleClasses.forEach((cls) => {
+            const memberIds = classToStudentIds.get(cls.id);
+            if (!memberIds) return;
+            const enrolled = baseList.filter((s) => memberIds.has(s.id));
+            if (enrolled.length === 0) return;
+
+            const rawSheetName = cls.status === '종강' ? `[종강]${cls.name}` : cls.name;
+            const ws = buildStudentSheet(enrolled, getClassNamesLabel);
+            XLSX.utils.book_append_sheet(
+                wb,
+                ws,
+                makeUniqueSheetName(rawSheetName, usedSheetNames)
+            );
+        });
+
+        // 3) 반 미배정 학생 시트 (있을 때만)
+        const unassignedInBase = baseList.filter((s) => !visibleClassStudentIds.has(s.id));
+        if (unassignedInBase.length > 0) {
+            const ws = buildStudentSheet(unassignedInBase, getClassNamesLabel);
+            XLSX.utils.book_append_sheet(
+                wb,
+                ws,
+                makeUniqueSheetName('반 미배정', usedSheetNames)
+            );
+        }
+
+        const scopeLabel = showAllTeachers
+            ? `${profile?.role === 'academy_admin' ? `${profile?.academy_name || '우리학원'}_` : ''}전체학생명단`
+            : '내반_학생명단';
+
+        XLSX.writeFile(wb, `ClassNote_${sanitizeFileName(scopeLabel)}_${getTodayStamp()}.xlsx`);
+    };
+
+    // 상단 명단 엑셀 다운로드 버튼 동작
+    const handleTopRosterExport = () => {
+        if (uploadClassId) {
+            const targetClass = visibleClasses.find((c) => c.id === uploadClassId);
+            if (targetClass) {
+                const memberIds = classToStudentIds.get(targetClass.id);
+                const enrolled = scopedStudents.filter((s) => memberIds?.has(s.id));
+                handleExportSingleList(enrolled, `${targetClass.name}_명단`);
+                return;
+            }
+        }
+        handleExportMultiSheet(scopedStudents);
     };
 
     const totalExams = examResults.length;
@@ -782,14 +985,17 @@ export default function StudentsPage() {
     const transferActiveClasses = transferDestClasses.filter((c) => c.status !== '종강');
     const transferCompletedClasses = transferDestClasses.filter((c) => c.status === '종강');
 
-    const sortedVisibleClasses = [...visibleClasses].sort((a, b) => {
-        const aDone = a.status === '종강' ? 1 : 0;
-        const bDone = b.status === '종강' ? 1 : 0;
-        return aDone - bDone;
-    });
-
     // 특정 학생 목록용 테이블 렌더러 (각 반 카드 내부 / 미배정 / 전체 공용)
-    const renderStudentTable = (list: Student[], contextClassId?: string) => {
+    const renderStudentTable = (
+        rawList: Student[],
+        contextClassId?: string,
+        exportLabel: string = '학생명단',
+        useMultiSheetForAll: boolean = false
+    ) => {
+        const list = [...rawList].sort((a, b) =>
+            (a.name || '').localeCompare(b.name || '', 'ko')
+        );
+
         const allListSelected =
             list.length > 0 && list.every((s) => selectedIds.includes(s.id));
 
@@ -807,9 +1013,9 @@ export default function StudentsPage() {
 
         return (
             <div className="space-y-3">
-                {/* 테이블 상단 선택/전반 컨트롤 바 */}
+                {/* 테이블 상단 선택/전반/엑셀 다운로드 컨트롤 바 */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs text-gray-400">
                             수강생 <strong className="text-white">{list.length}</strong>명
                         </span>
@@ -821,6 +1027,20 @@ export default function StudentsPage() {
                         >
                             {allListSelected ? '전체 해제' : '전체 선택'}
                         </button>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                useMultiSheetForAll
+                                    ? handleExportMultiSheet(list)
+                                    : handleExportSingleList(list, exportLabel)
+                            }
+                            disabled={list.length === 0}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs border bg-emerald-600/20 border-emerald-500/40 hover:bg-emerald-600/30 disabled:opacity-40 text-emerald-300 font-medium transition cursor-pointer"
+                            title="현재 목록을 엑셀 파일로 다운로드"
+                        >
+                            <Download size={12} />{' '}
+                            {useMultiSheetForAll ? '전체 명단 엑셀 (시트 분리)' : '명단 엑셀'}
+                        </button>
                     </div>
 
                     {selectedInThisList.length > 0 && (
@@ -831,6 +1051,18 @@ export default function StudentsPage() {
                                 className="px-2.5 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 transition"
                             >
                                 선택 해제
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    handleExportSingleList(
+                                        selectedInThisList,
+                                        `${exportLabel}_선택${selectedInThisList.length}명`
+                                    )
+                                }
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer"
+                            >
+                                <Download size={13} /> 선택 {selectedInThisList.length}명 엑셀
                             </button>
                             <button
                                 type="button"
@@ -1038,13 +1270,13 @@ export default function StudentsPage() {
 
     return (
         <div className="space-y-5">
-            {/* 상단 요약 + 엑셀 업로드 */}
+            {/* 상단 요약 + 엑셀 업로드 / 다운로드 */}
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm text-gray-400">
-                        총 <span className="text-white font-semibold">{scopedStudents.length}</span>명의 수강생 · 반 카드를 클릭하면 학생 목록이 펼쳐집니다.
+                    <p className="text-sm text-gray-600">
+                        총 <span className="text-gray-900 font-bold">{scopedStudents.length}</span>명의 수강생 · 반 카드를 클릭하면 학생 목록이 펼쳐집니다.
                     </p>
-                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700">
                         연도별 자동 승급 적용
                     </span>
 
@@ -1055,11 +1287,12 @@ export default function StudentsPage() {
                                 setShowAllTeachers((prev) => !prev);
                                 setExpandedSection(null);
                                 setSelectedIds([]);
+                                setUploadClassId('');
                             }}
-                            className={`px-2.5 py-1 rounded-lg text-xs border transition ${
+                            className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer ${
                                 showAllTeachers
-                                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                                    : 'bg-blue-500/15 border-blue-500/40 text-blue-300'
+                                    ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                                    : 'bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100'
                             }`}
                         >
                             {showAllTeachers ? allStudentsLabel : '내 반 학생만 보기'}
@@ -1074,7 +1307,7 @@ export default function StudentsPage() {
                             onChange={(e) => setUploadClassId(e.target.value)}
                             className="bg-[#161922] border border-gray-700 rounded-lg px-3 py-2 text-xs text-gray-200"
                         >
-                            <option value="">업로드할 반 선택 (미선택 시 명단만 등록)</option>
+                            <option value="">반 선택 (미선택 시 전체 / 명단만 등록)</option>
                             {visibleClasses.map((c) => (
                                 <option key={c.id} value={c.id}>
                                     {c.name}
@@ -1092,17 +1325,25 @@ export default function StudentsPage() {
                     />
                     <button
                         onClick={() => fileInputRef.current?.click()}
-                        className={`flex items-center gap-1.5 px-3.5 py-2 border rounded-lg text-xs transition ${
+                        className={`flex items-center gap-1.5 px-3.5 py-2 border rounded-lg text-xs transition cursor-pointer ${
                             uploadClassId
-                                ? 'bg-blue-600/20 border-blue-500/50 text-blue-300 hover:bg-blue-600/30'
+                                ? 'bg-blue-600/20 border-blue-500/50 text-blue-700 font-semibold hover:bg-blue-600/30'
                                 : 'bg-[#161922] border-gray-700 hover:border-gray-500 text-gray-200'
                         }`}
                     >
                         <Upload size={14} /> {uploadClassId ? '선택 반에 엑셀 업로드' : '엑셀 업로드'}
                     </button>
                     <button
+                        type="button"
+                        onClick={handleTopRosterExport}
+                        className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-600 border border-emerald-600 rounded-lg text-xs font-medium text-white transition cursor-pointer"
+                    >
+                        <Download size={14} />{' '}
+                        {uploadClassId ? '선택 반 명단 다운로드' : '명단 엑셀 다운로드'}
+                    </button>
+                    <button
                         onClick={handleExcelDownload}
-                        className="flex items-center gap-1.5 px-3.5 py-2 bg-[#161922] border border-gray-700 hover:border-gray-500 rounded-lg text-xs text-gray-200 transition"
+                        className="flex items-center gap-1.5 px-3.5 py-2 bg-[#161922] border border-gray-700 hover:border-gray-500 rounded-lg text-xs text-gray-200 transition cursor-pointer"
                     >
                         <Download size={14} /> 샘플 양식 다운로드
                     </button>
@@ -1193,7 +1434,11 @@ export default function StudentsPage() {
                     <div className="text-xs font-semibold text-blue-300">
                         &lsquo;{search.trim()}&rsquo; 검색 결과 ({searchMatchedStudents.length}명)
                     </div>
-                    {renderStudentTable(searchMatchedStudents)}
+                    {renderStudentTable(
+                        searchMatchedStudents,
+                        undefined,
+                        `검색결과_${search.trim()}`
+                    )}
                 </div>
             ) : (
                 /* 큰 반 목록 카드 (클릭하면 해당 반 학생 목록이 펼쳐짐) */
@@ -1201,8 +1446,9 @@ export default function StudentsPage() {
                     {sortedVisibleClasses.map((cls) => {
                         const isOpen = expandedSection === cls.id;
                         const isCompleted = cls.status === '종강';
+                        const memberIds = classToStudentIds.get(cls.id);
                         const enrolledInThisClass = scopedStudents.filter((s) =>
-                            classLinks.some((l) => l.class_id === cls.id && l.student_id === s.id)
+                            memberIds?.has(s.id)
                         );
 
                         return (
@@ -1267,7 +1513,11 @@ export default function StudentsPage() {
                                 {/* 펼쳐진 수강생 목록 영역 */}
                                 {isOpen && (
                                     <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5">
-                                        {renderStudentTable(enrolledInThisClass, cls.id)}
+                                        {renderStudentTable(
+                                            enrolledInThisClass,
+                                            cls.id,
+                                            `${cls.name}_명단`
+                                        )}
                                     </div>
                                 )}
                             </div>
@@ -1306,7 +1556,11 @@ export default function StudentsPage() {
                             </div>
                             {expandedSection === 'UNASSIGNED' && (
                                 <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5">
-                                    {renderStudentTable(unassignedStudents)}
+                                    {renderStudentTable(
+                                        unassignedStudents,
+                                        undefined,
+                                        '반미배정_명단'
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -1339,7 +1593,12 @@ export default function StudentsPage() {
                         </div>
                         {expandedSection === 'ALL' && (
                             <div className="border-t border-gray-800 bg-[#0f1117]/70 p-3 sm:p-5">
-                                {renderStudentTable(scopedStudents)}
+                                {renderStudentTable(
+                                    scopedStudents,
+                                    undefined,
+                                    '전체_수강생명단',
+                                    true
+                                )}
                             </div>
                         )}
                     </div>
